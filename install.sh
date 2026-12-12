@@ -53,17 +53,18 @@ PAQUETES=(
     qt6-qtbase-devel qt6-qtsvg qt6-qtvirtualkeyboard qt6-qtmultimedia
     # qtshell: qtbar (C++/QML + layer-shell) y qtwall (PySide6)
     qt6-qtdeclarative-devel layer-shell-qt-devel python3-pyside6 rsync
-    
-    # Desarrollo GTK/Wayland
-    gtk3-devel gtk-layer-shell-devel pango-devel gdk-pixbuf2-devel cairo-devel glib2-devel libdbusmenu-glib-devel libdbusmenu-gtk3-devel 
-    
-    # Entorno Hyprland
-    hyprland hypridle hyprlock xdg-desktop-portal-hyprland dunst fastfetch kitty yazi rofi-wayland
+    # spotify_status.py
+    python3-dbus
+
+    # Entorno Hyprland (rofi 2.x ya incluye el soporte Wayland de rofi-wayland)
+    hyprland hypridle hyprlock xdg-desktop-portal-hyprland dunst fastfetch kitty yazi rofi
     grim slurp light brightnessctl pamixer playerctl ydotool sddm luarocks ImageMagick ImageMagick-devel
+    # Scripts: dash (launcher/powermenu), pactl (micrófono), notify-send
+    dash pulseaudio-utils libnotify
     # Fondos: imágenes (swww), videos (mpvpaper), fotogramas/miniaturas (ffmpeg de RPM Fusion)
     swww mpvpaper ffmpeg lua
-    # Applets
-    blueman network-manager-applet polkit-gnome
+    # Applets (polkit-gnome ya no existe en Fedora 44+: se usa hyprpolkitagent del copr)
+    blueman network-manager-applet hyprpolkitagent
     # Terminal y Extras
     zsh neovim flatpak bluez tuned-ppd
     
@@ -78,6 +79,25 @@ sudo systemctl disable power-profiles-daemon.service 2>/dev/null || true
 sudo systemctl enable --now tuned.service
 
 sudo systemctl enable --now bluetooth.service
+
+# ydotoold como servicio de usuario: los atajos del ratón (mouse:275/276) usan
+# YDOTOOL_SOCKET=$HOME/.ydotool_socket. /dev/uinput lo da logind (uaccess) a la sesión.
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/ydotool.service" <<'UNIT'
+[Unit]
+Description=Ydotool Daemon Service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ydotoold --socket-path=%h/.ydotool_socket
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable ydotool.service
 
 echo "Configurando SDDM como gestor de inicio de sesión principal..."
 sudo systemctl disable gdm.service 2>/dev/null || true

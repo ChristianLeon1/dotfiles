@@ -7,6 +7,9 @@ Configuración personal de Fedora + Hyprland. Cada carpeta es un paquete de
 curl -fsSL https://raw.githubusercontent.com/ChristianLeon1/dotfiles/refs/heads/main/install.sh | bash
 ```
 
+> Requiere **Fedora 44 o posterior**: el copr `sdegler/hyprland` no tiene builds para
+> Fedora 43. Ojo: `install.sh` borra y vuelve a clonar `~/dotfiles`; sube tus cambios antes.
+
 ## Paquetes
 
 | Carpeta | Qué contiene |

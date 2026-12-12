@@ -20,7 +20,7 @@ local hypr_dir    = HOME .. "/.config/hypr"
 local scripts_dir = hypr_dir .. "/scripts"
 local monitor_dir = hypr_dir .. "/monitor-setup"
 local qtshell_dir = HOME .. "/.config/qtshell"
-local polkit_agent = "/usr/lib/polkit-gnome-authentication-agent-1"
+local polkit_agent = "/usr/libexec/hyprpolkitagent"
 
 -- --- 2. COMANDOS Y APLICACIONES ----------------------------------------------
 local terminal      = "kitty"
@@ -51,7 +51,7 @@ hl.on("hyprland.start", function()
     hl.dispatch(exec(scripts_dir .. "/battery_notification.sh"))
     hl.dispatch(exec("nm-applet --indicator"))
     hl.dispatch(exec("dunst"))
-    hl.dispatch(exec("powerprofilesctl set balanced"))
+    hl.dispatch(exec("tuned-adm profile balanced"))
     hl.dispatch(exec(polkit_agent))
     hl.dispatch(exec("hypridle"))
 end)

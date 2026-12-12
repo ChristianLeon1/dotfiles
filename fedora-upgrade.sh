@@ -103,7 +103,7 @@ post() {
 
     say "Paquetes de Hyprland y de qtshell"
     sudo dnf install -y --allowerasing \
-        hyprland hypridle hyprlock xdg-desktop-portal-hyprland \
+        hyprland hypridle hyprlock xdg-desktop-portal-hyprland hyprpolkitagent \
         swww mpvpaper ffmpeg lua \
         qt6-qtbase-devel qt6-qtdeclarative-devel layer-shell-qt-devel cmake gcc-c++ \
         python3-pyside6 || warn "Algún paquete no se instaló; revisa la salida."
