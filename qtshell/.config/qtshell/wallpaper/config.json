@@ -1,0 +1,12 @@
+{
+    "folder": "/home/enigma/Documentos/WallPapers",
+    "backend": "wal",
+    "light": false,
+    "saturate": 25,
+    "transition": "outer",
+    "transition_duration": 1.2,
+    "apply_colors": true,
+    "rofi_colors": true,
+    "video_hwdec": "auto",
+    "video_pause_hidden": true
+}

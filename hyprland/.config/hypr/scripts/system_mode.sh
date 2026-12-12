@@ -1,7 +1,8 @@
 #!/bin/bash
 
+#!/bin/bash
+
 WALL_STATIC="$HOME/Documentos/WallPapers/fondo.png"
-WALL_VIDEO="$HOME/Documentos/WallPapers/fondo.mp4"
 
 # --- OPCIONES DEL MENÚ (Iconos + Texto) ---
 OP_NORMAL="Modo Normal"
@@ -19,12 +20,13 @@ case "$CHOICE" in
         
         hyprctl keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
         killall mpvpaper
-        swww img "$WALL_STATIC" --transition-type simple
+        # swww img "$WALL_STATIC" --transition-type simple
         
         hyprctl keyword decoration:shadow:enabled 0
         hyprctl keyword animations:enabled 0
         
-        powerprofilesctl set power-saver
+        # Perfil TuneD para ahorro máximo de batería
+        tuned-adm profile powersave
         ;;
         
     "$OP_NORMAL")
@@ -34,8 +36,10 @@ case "$CHOICE" in
         hyprctl keyword decoration:shadow:enabled 1
         hyprctl keyword animations:enabled 1
         sleep 0.5
-        swww img "$WALL_STATIC" --transition-type simple
-        powerprofilesctl set balanced
+        # swww img "$WALL_STATIC" --transition-type simple
+        
+        # Perfil TuneD equilibrado
+        tuned-adm profile balanced
         ;;
         
     "$OP_JUEGO")
@@ -44,10 +48,12 @@ case "$CHOICE" in
         hyprctl keyword monitor "eDP-1, 1920x1080@144, 0x0, 1"
         
         killall mpvpaper
-        swww img "$WALL_STATIC" --transition-type simple
+        # swww img "$WALL_STATIC" --transition-type simple
         
         hyprctl keyword decoration:shadow:enabled 0
         hyprctl keyword animations:enabled 1
-        powerprofilestl set performance
+        
+        # Perfil TuneD para juegos (prioriza baja latencia y alto rendimiento)
+        tuned-adm profile throughput-performance 
         ;;
 esac

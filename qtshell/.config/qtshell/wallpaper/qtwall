@@ -1,0 +1,948 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+qtwall — selector de fondo de pantalla (imagen o video) para Hyprland, con
+colores automáticos generados por pywal para la barra (qtbar), Hyprland,
+terminales, dunst y rofi.
+
+    qtwall                    abre la interfaz
+    qtwall --set RUTA         aplica un fondo (imagen o video) y sus colores
+    qtwall --random [CARPETA] fondo aleatorio
+    qtwall --restore          vuelve a poner el último fondo (al iniciar sesión)
+    qtwall --no-colors ...    no cambia los colores
+
+Imágenes: swww (con transición). Videos: mpvpaper (debajo, swww muestra un
+fotograma del video para que la transición sea suave y quede algo si mpvpaper
+se cierra). Los colores salen siempre de un fotograma fijo.
+
+Archivos:
+    ~/.config/qtshell/wallpaper/config.json   opciones (carpeta, backend, ...)
+    ~/.cache/qtshell/wallpaper/state.json     fondo actual
+    ~/.cache/qtshell/wallpaper/lock.png       imagen que usa hyprlock
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+HOME = Path.home()
+APP_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = APP_DIR / "config.json"
+CACHE = HOME / ".cache/qtshell/wallpaper"
+STATE_PATH = CACHE / "state.json"
+THUMBS = CACHE / "thumbs"
+FRAME_IMG = CACHE / "frame.png"
+LOCK_IMG = CACHE / "lock.png"
+WAL_CACHE = Path(os.getenv("PYWAL_CACHE_DIR", HOME / ".cache/wal"))
+ROFI_COLORS = HOME / ".config/hypr/scripts/rofi/colors.rasi"
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+VIDEO_EXT = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
+
+TRANSITIONS = ["grow", "outer", "wipe", "wave", "fade", "simple", "center", "any", "random", "none"]
+BACKENDS = ["wal", "colorthief", "colorz", "fast_colorthief", "haishoku", "modern_colorthief", "okthief", "schemer2"]
+
+DEFAULTS = {
+    "folder": str(HOME / "Documentos/WallPapers"),
+    "backend": "wal",
+    "light": False,
+    "saturate": 0,               # 0 = sin cambio; 1..100 -> wal --saturate 0.01..1.0
+    "transition": "grow",
+    "transition_duration": 1.2,
+    "apply_colors": True,        # qtbar, Hyprland, terminales, dunst
+    "rofi_colors": True,         # ~/.config/hypr/scripts/rofi/colors.rasi (se guarda copia .orig)
+    "video_hwdec": "auto",
+    "video_pause_hidden": True,  # mpvpaper -p: pausa el video si no se ve (ahorra batería)
+}
+
+
+# =============================================================================
+#  Núcleo (sin Qt): lo usan la interfaz y la línea de comandos
+# =============================================================================
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    cfg.update(load_json(CONFIG_PATH, {}))
+    return cfg
+
+
+def kind_of(path):
+    ext = Path(path).suffix.lower()
+    if ext in IMAGE_EXT:
+        return "image"
+    if ext in VIDEO_EXT:
+        return "video"
+    return None
+
+
+def run(cmd, timeout=60, env=None):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def notify(title, body, urgency="low"):
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "-a", "qtwall", "-u", urgency, "-i", "preferences-desktop-wallpaper",
+                          title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ffmpeg_frame(src, dst, vf, video):
+    """Extrae un fotograma con ffmpeg (sirve para video, gif, webp, jpg...)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    seeks = ["1", "0"] if video else [None]
+    for ss in seeks:
+        cmd = ["ffmpeg", "-loglevel", "error", "-y"]
+        if ss:
+            cmd += ["-ss", ss]
+        cmd += ["-i", str(src), "-frames:v", "1", "-vf", vf, str(dst)]
+        try:
+            if run(cmd, timeout=30).returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+    return False
+
+
+def extract_frame(src, dst=FRAME_IMG):
+    """Fotograma a ≤1920 px de ancho: para pywal, hyprlock y swww (videos)."""
+    ok = ffmpeg_frame(src, dst, "scale='min(1920,iw)':-2", kind_of(src) == "video")
+    if not ok:
+        raise RuntimeError(f"No se pudo leer {Path(src).name} (¿ffmpeg instalado?)")
+    return dst
+
+
+# ---------------------------------------------------------------- fondo
+def swww_ready():
+    try:
+        return run(["swww", "query"], timeout=3).returncode == 0
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return False
+
+
+def ensure_swww():
+    if not shutil.which("swww"):
+        raise RuntimeError("swww no está instalado")
+    if swww_ready():
+        return
+    subprocess.Popen(["swww-daemon"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(50):
+        time.sleep(0.1)
+        if swww_ready():
+            return
+    raise RuntimeError("swww-daemon no responde")
+
+
+def stop_video():
+    subprocess.run(["pkill", "-x", "mpvpaper"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def swww_img(image, cfg, instant=False):
+    t = "none" if instant else cfg.get("transition", "grow")
+    cmd = ["swww", "img", str(image), "--transition-type", t,
+           "--transition-duration", str(cfg.get("transition_duration", 1.2)), "--transition-fps", "60"]
+    r = run(cmd, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError("swww: " + (r.stderr.strip() or "error"))
+
+
+def start_video(video, cfg):
+    if not shutil.which("mpvpaper"):
+        raise RuntimeError("Para fondos de video instala mpvpaper:\n  sudo dnf install mpvpaper")
+    stop_video()
+    opts = f"no-audio loop-file=inf panscan=1.0 hwdec={cfg.get('video_hwdec', 'auto')} really-quiet"
+    cmd = ["mpvpaper"]
+    if cfg.get("video_pause_hidden", True):
+        cmd.append("-p")
+    cmd += ["-o", opts, "*", str(video)]
+    log = open(CACHE / "mpvpaper.log", "w")
+    subprocess.Popen(cmd, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def set_wallpaper(path, cfg, instant=False):
+    path = Path(path)
+    ensure_swww()
+    if kind_of(path) == "video":
+        if not FRAME_IMG.exists():
+            extract_frame(path)
+        swww_img(FRAME_IMG, cfg, instant)
+        start_video(path, cfg)
+    else:
+        stop_video()
+        swww_img(path, cfg, instant)
+
+
+# ---------------------------------------------------------------- colores
+def wal_cmd(image, cfg, backend):
+    cmd = ["wal", "-i", str(image), "-n", "-q", "-e", "--backend", backend]
+    if cfg.get("light"):
+        cmd.append("-l")
+    sat = int(cfg.get("saturate") or 0)
+    if sat > 0:
+        cmd += ["--saturate", f"{min(sat, 100) / 100:.2f}"]
+    return cmd
+
+
+def generate_colors(image, cfg, cache_dir=None):
+    """Ejecuta pywal. Con cache_dir no toca el tema actual (vista previa)."""
+    if not shutil.which("wal"):
+        raise RuntimeError("pywal (wal) no está instalado")
+    env = dict(os.environ)
+    extra = []
+    if cache_dir:
+        env["PYWAL_CACHE_DIR"] = str(cache_dir)
+        extra = ["-s", "-t"]   # sin secuencias a las terminales
+    target = Path(cache_dir) if cache_dir else WAL_CACHE
+    backend = cfg.get("backend", "wal")
+    r = run(wal_cmd(image, cfg, backend) + extra, env=env, timeout=120)
+    if r.returncode != 0 and backend != "wal":   # backend no instalado -> el de siempre
+        r = run(wal_cmd(image, cfg, "wal") + extra, env=env, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("pywal: " + (r.stderr.strip() or r.stdout.strip() or "error")[-300:])
+    return load_json(target / "colors.json", {})
+
+
+def hex_rgba(h, alpha="ff"):
+    return f"rgba({h.lstrip('#')}{alpha})"
+
+
+def apply_hyprland_colors(colors):
+    """Bordes y sombras al momento, sin `hyprctl reload` (que reiniciaría monitores)."""
+    c = colors.get("colors", {})
+    if not c or not shutil.which("hyprctl"):
+        return
+    batch = " ; ".join([
+        f"keyword general:col.active_border {hex_rgba(c['color11'])} {hex_rgba(c['color14'])} 45deg",
+        f"keyword general:col.inactive_border {hex_rgba(c['color1'])}",
+        f"keyword decoration:shadow:color {hex_rgba(c['color11'])}",
+        f"keyword decoration:shadow:color_inactive {hex_rgba(c['color1'])}",
+    ])
+    run(["hyprctl", "--batch", batch], timeout=5)
+
+
+def mix(a, b, t):
+    a, b = a.lstrip("#"), b.lstrip("#")
+    ca = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+    cb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
+
+
+def apply_rofi_colors(colors):
+    """Colores del launcher/powermenu (mismas variables que el colors.rasi original)."""
+    c, s = colors.get("colors", {}), colors.get("special", {})
+    if not c:
+        return
+    orig = ROFI_COLORS.with_name("colors.rasi.orig")
+    if ROFI_COLORS.exists() and not orig.exists():
+        shutil.copy2(ROFI_COLORS, orig)
+    bg, fg = s.get("background", c["color0"]), s.get("foreground", c["color7"])
+    ROFI_COLORS.parent.mkdir(parents=True, exist_ok=True)
+    ROFI_COLORS.write_text(f"""/* Generado por qtwall a partir de pywal. El original está en colors.rasi.orig */
+
+* {{
+  al:    #00000000;
+  bg:    {bg}D9;
+  bg1:   {bg}FF;
+  bg2:   {mix(bg, c['color4'], 0.12)}FF;
+  bg3:   {c['color4']}40;
+  fg:    {fg}FF;
+  fga:   {c['color6']}FF;
+  ac:    {c['color6']}FF;
+}}
+""")
+
+
+def reload_dunst():
+    if shutil.which("dunstctl"):
+        run(["dunstctl", "reload"], timeout=5)
+
+
+def apply(path, cfg, progress=print, colors=True):
+    path = Path(path).expanduser().resolve()
+    k = kind_of(path)
+    if not k or not path.exists():
+        raise RuntimeError(f"Formato no soportado o archivo inexistente: {path}")
+    CACHE.mkdir(parents=True, exist_ok=True)
+
+    progress("Extrayendo fotograma…")
+    extract_frame(path)
+    shutil.copyfile(FRAME_IMG, LOCK_IMG)
+
+    progress("Aplicando fondo…" if k == "image" else "Iniciando video…")
+    set_wallpaper(path, cfg)
+
+    if colors and cfg.get("apply_colors", True):
+        progress("Generando paleta con pywal…")
+        col = generate_colors(FRAME_IMG, cfg)
+        progress("Actualizando colores de Hyprland, rofi y dunst…")
+        apply_hyprland_colors(col)
+        if cfg.get("rofi_colors", True):
+            apply_rofi_colors(col)
+        reload_dunst()
+
+    save_json(STATE_PATH, {"path": str(path), "kind": k, "time": int(time.time())})
+    progress("Listo")
+    return k
+
+
+def restore(cfg):
+    """Al iniciar sesión: vuelve a poner el último fondo (sin regenerar colores)."""
+    st = load_json(STATE_PATH, {})
+    path = Path(st.get("path", ""))
+    if not st.get("path") or not path.exists():
+        ensure_swww()   # swww-daemon restaura su propia caché
+        return
+    if not FRAME_IMG.exists() or not LOCK_IMG.exists():
+        extract_frame(path)
+        shutil.copyfile(FRAME_IMG, LOCK_IMG)
+    set_wallpaper(path, cfg, instant=True)
+
+
+def list_wallpapers(folder):
+    folder = Path(folder).expanduser()
+    if not folder.is_dir():
+        return []
+    files = [p for p in folder.iterdir() if p.is_file() and kind_of(p)]
+    return sorted(files, key=lambda p: p.name.lower())
+
+
+# =============================================================================
+#  Interfaz (PySide6)
+# =============================================================================
+
+def run_gui():
+    from PySide6.QtCore import (QObject, QRunnable, QSize, QSortFilterProxyModel, Qt, QThreadPool,
+                                QTimer, Signal)
+    from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter,
+                               QPainterPath, QPixmap, QStandardItem, QStandardItemModel)
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
+                                   QHBoxLayout, QLabel, QLineEdit, QListView, QMainWindow, QPushButton,
+                                   QSizePolicy, QSlider, QVBoxLayout, QWidget, QButtonGroup)
+
+    THUMB_W, THUMB_H = 384, 216     # guardado en caché
+    ICON_W, ICON_H = 208, 117       # mostrado en la cuadrícula
+    ROLE_PATH, ROLE_KIND, ROLE_NAME = Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
+
+    def wal_palette():
+        data = load_json(WAL_CACHE / "colors.json", {})
+        c, s = data.get("colors", {}), data.get("special", {})
+        get = lambda k, d: c.get(k, d)
+        return {
+            "bg": s.get("background", "#101a25"), "fg": s.get("foreground", "#c3c5c8"),
+            "c1": get("color1", "#2966aa"), "c4": get("color4", "#6d81aa"),
+            "c6": get("color6", "#a59fa4"), "c8": get("color8", "#5f6a74"),
+        }
+
+    def stylesheet(p):
+        bg2 = mix(p["bg"], p["fg"], 0.06)
+        bg3 = mix(p["bg"], p["fg"], 0.12)
+        return f"""
+        * {{ color: {p['fg']}; font-size: 13px; }}
+        QMainWindow, QWidget#root {{ background: {p['bg']}; }}
+        QFrame#side {{ background: {bg2}; border-radius: 14px; }}
+        QLabel#title {{ font-size: 15px; font-weight: bold; }}
+        QLabel#muted, QCheckBox#muted {{ color: {p['c8']}; }}
+        QLabel#section {{ color: {p['c8']}; font-size: 11px; font-weight: bold; letter-spacing: 1px; }}
+        QListView {{ background: transparent; border: none; outline: none; }}
+        QListView::item {{ border-radius: 10px; padding: 6px; color: {p['fg']}; }}
+        QListView::item:hover {{ background: {bg3}; }}
+        QListView::item:selected {{ background: {mix(p['bg'], p['c1'], 0.35)}; color: {p['fg']}; }}
+        QLineEdit, QComboBox {{ background: {bg3}; border: 1px solid transparent; border-radius: 8px;
+                               padding: 6px 10px; selection-background-color: {p['c1']}; }}
+        QLineEdit:focus, QComboBox:focus {{ border: 1px solid {p['c1']}; }}
+        QComboBox QAbstractItemView {{ background: {bg2}; border: 1px solid {bg3}; selection-background-color: {p['c1']}; }}
+        QComboBox::drop-down {{ border: none; width: 20px; }}
+        QPushButton {{ background: {bg3}; border: none; border-radius: 8px; padding: 7px 14px; }}
+        QPushButton:hover {{ background: {mix(p['bg'], p['c4'], 0.35)}; }}
+        QPushButton:checked {{ background: {mix(p['bg'], p['c1'], 0.55)}; }}
+        QPushButton:disabled {{ color: {p['c8']}; }}
+        QPushButton#apply {{ background: {p['c1']}; color: {p['bg']}; font-weight: bold; font-size: 14px; padding: 11px; }}
+        QPushButton#apply:hover {{ background: {mix(p['c1'], p['fg'], 0.2)}; }}
+        QPushButton#apply:disabled {{ background: {bg3}; color: {p['c8']}; }}
+        QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {p['c8']}; }}
+        QCheckBox::indicator:checked {{ background: {p['c1']}; border-color: {p['c1']}; }}
+        QSlider::groove:horizontal {{ height: 4px; background: {bg3}; border-radius: 2px; }}
+        QSlider::sub-page:horizontal {{ background: {p['c1']}; border-radius: 2px; }}
+        QSlider::handle:horizontal {{ background: {p['fg']}; width: 14px; margin: -5px 0; border-radius: 7px; }}
+        QScrollBar:vertical {{ background: transparent; width: 8px; }}
+        QScrollBar::handle:vertical {{ background: {bg3}; border-radius: 4px; min-height: 30px; }}
+        QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+        """
+
+    # ------------------------------------------------------------ miniaturas
+    def thumb_path(path):
+        st = path.stat()
+        key = hashlib.sha1(f"{path}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+        return THUMBS / f"{key}.jpg"
+
+    def make_thumb(path):
+        """Devuelve un QImage 384x216 recortado (y lo guarda en caché)."""
+        cached = thumb_path(path)
+        if cached.exists():
+            img = QImage(str(cached))
+            if not img.isNull():
+                return img
+        img = QImage()
+        if kind_of(path) == "image":
+            reader = QImageReader(str(path))
+            reader.setAutoTransform(True)
+            size = reader.size()
+            if size.isValid():
+                scale = max(THUMB_W / size.width(), THUMB_H / size.height())
+                reader.setScaledSize(QSize(max(1, round(size.width() * scale)), max(1, round(size.height() * scale))))
+            img = reader.read()
+        if img.isNull():   # video, o formato que Qt no lee: ffmpeg
+            vf = f"scale={THUMB_W}:{THUMB_H}:force_original_aspect_ratio=increase,crop={THUMB_W}:{THUMB_H}"
+            if ffmpeg_frame(path, cached, vf, kind_of(path) == "video"):
+                return QImage(str(cached))
+            return QImage()
+        img = img.copy((img.width() - THUMB_W) // 2, (img.height() - THUMB_H) // 2, THUMB_W, THUMB_H)
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        img.save(str(cached), "JPG", 88)
+        return img
+
+    class ThumbSignals(QObject):
+        done = Signal(str, QImage)
+
+    class ThumbTask(QRunnable):
+        def __init__(self, path, signals):
+            super().__init__()
+            self.path, self.signals = path, signals
+
+        def run(self):
+            try:
+                img = make_thumb(self.path)
+            except Exception:
+                img = QImage()
+            self.signals.done.emit(str(self.path), img)
+
+    def rounded_icon(img, video, current, accent):
+        pm = QPixmap(ICON_W, ICON_H)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(0, 0, ICON_W, ICON_H, 9, 9)
+        p.setClipPath(clip)
+        if img is not None and not img.isNull():
+            p.drawImage(pm.rect(), img)
+        else:
+            p.fillRect(pm.rect(), QColor(128, 128, 128, 60))
+        p.setClipping(False)
+        if video:   # distintivo de video
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            p.drawRoundedRect(8, ICON_H - 30, 58, 22, 11, 11)
+            p.setPen(QColor("white"))
+            f = QFont()
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(8, ICON_H - 30, 58, 22, Qt.AlignCenter, "▶ VIDEO")
+        if current:  # fondo actual
+            pen = p.pen()
+            pen.setColor(QColor(accent))
+            pen.setWidth(3)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(1.5, 1.5, ICON_W - 3, ICON_H - 3, 9, 9)
+        p.end()
+        return QIcon(pm)
+
+    # ------------------------------------------------------------ paleta
+    class PaletteView(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.colors = []
+            self.setMinimumHeight(56)
+
+        def set_colors(self, data):
+            c = data.get("colors", {}) if data else {}
+            self.colors = [c.get(f"color{i}") for i in range(16) if c.get(f"color{i}")]
+            self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            if not self.colors:
+                p.setPen(QColor(150, 150, 150))
+                p.drawText(self.rect(), Qt.AlignCenter, "…")
+                return
+            cols, gap = 8, 5
+            w = (self.width() - gap * (cols - 1)) / cols
+            h = (self.height() - gap) / 2
+            for i, col in enumerate(self.colors[:16]):
+                x, y = (i % cols) * (w + gap), (i // cols) * (h + gap)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(col))
+                p.drawRoundedRect(x, y, w, h, 6, 6)
+
+    class Bridge(QObject):
+        progress = Signal(str)
+        finished = Signal(bool, str)
+        palette = Signal(str, dict)
+
+    # ------------------------------------------------------------ ventana
+    class Window(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self.cfg = load_config()
+            self.pal = wal_palette()
+            self.current = load_json(STATE_PATH, {}).get("path", "")
+            self.items = {}          # ruta -> QStandardItem
+            self.images = {}         # ruta -> QImage miniatura
+            self.palettes = {}       # clave -> colors.json
+            self.busy = False
+            self.pool = QThreadPool.globalInstance()
+            self.thumb_signals = ThumbSignals()
+            self.thumb_signals.done.connect(self.on_thumb)
+            self.bridge = Bridge()
+            self.bridge.progress.connect(self.set_status)
+            self.bridge.finished.connect(self.on_applied)
+            self.bridge.palette.connect(self.on_palette)
+
+            self.preview_timer = QTimer(self, singleShot=True, interval=350)
+            self.preview_timer.timeout.connect(self.request_palette)
+
+            self.setWindowTitle("Fondos de pantalla")
+            self.resize(1100, 720)
+            self.build()
+            self.apply_style()
+            self.load_folder()
+
+        # ---------- construcción
+        def build(self):
+            root = QWidget(objectName="root")
+            self.setCentralWidget(root)
+            outer = QHBoxLayout(root)
+            outer.setContentsMargins(16, 16, 16, 16)
+            outer.setSpacing(16)
+
+            # izquierda: barra de herramientas + cuadrícula
+            left = QVBoxLayout()
+            left.setSpacing(10)
+            outer.addLayout(left, 1)
+
+            bar = QHBoxLayout()
+            self.folder_btn = QPushButton()
+            self.folder_btn.setToolTip("Cambiar carpeta")
+            self.folder_btn.clicked.connect(self.choose_folder)
+            bar.addWidget(self.folder_btn)
+
+            self.filter_group = QButtonGroup(self)
+            for i, (label, key) in enumerate([("Todos", ""), ("Imágenes", "image"), ("Videos", "video")]):
+                b = QPushButton(label, checkable=True)
+                b.setProperty("key", key)
+                b.setChecked(i == 0)
+                self.filter_group.addButton(b)
+                bar.addWidget(b)
+            self.filter_group.buttonClicked.connect(lambda _: self.refilter())
+
+            self.search = QLineEdit(placeholderText="Buscar…", clearButtonEnabled=True)
+            self.search.textChanged.connect(lambda _: self.refilter())
+            bar.addWidget(self.search, 1)
+
+            rnd = QPushButton("Aleatorio")
+            rnd.setToolTip("Elegir y aplicar un fondo al azar")
+            rnd.clicked.connect(self.apply_random)
+            bar.addWidget(rnd)
+            reload_btn = QPushButton("⟳")
+            reload_btn.setToolTip("Recargar carpeta")
+            reload_btn.clicked.connect(self.load_folder)
+            bar.addWidget(reload_btn)
+            left.addLayout(bar)
+
+            self.model = QStandardItemModel(self)
+            outer_self = self
+
+            class Proxy(QSortFilterProxyModel):
+                def filterAcceptsRow(self, row, parent):
+                    idx = self.sourceModel().index(row, 0, parent)
+                    want = outer_self.filter_group.checkedButton().property("key")
+                    if want and idx.data(ROLE_KIND) != want:
+                        return False
+                    q = outer_self.search.text().strip().lower()
+                    return not q or q in idx.data(ROLE_NAME)
+
+            self.proxy = Proxy(self)
+            self.proxy.setSourceModel(self.model)
+
+            self.view = QListView()
+            self.view.setModel(self.proxy)
+            self.view.setViewMode(QListView.IconMode)
+            self.view.setResizeMode(QListView.Adjust)
+            self.view.setMovement(QListView.Static)
+            self.view.setUniformItemSizes(True)
+            self.view.setIconSize(QSize(ICON_W, ICON_H))
+            self.view.setGridSize(QSize(ICON_W + 20, ICON_H + 40))
+            self.view.setSpacing(4)
+            self.view.setWordWrap(False)
+            self.view.setTextElideMode(Qt.ElideMiddle)
+            self.view.selectionModel().currentChanged.connect(self.on_select)
+            self.view.doubleClicked.connect(lambda _: self.apply_selected())
+            left.addWidget(self.view, 1)
+
+            self.status = QLabel(objectName="muted")
+            left.addWidget(self.status)
+
+            # derecha: vista previa + opciones
+            side = QFrame(objectName="side")
+            side.setFixedWidth(350)
+            outer.addWidget(side)
+            s = QVBoxLayout(side)
+            s.setContentsMargins(16, 16, 16, 16)
+            s.setSpacing(10)
+
+            self.preview = QLabel(alignment=Qt.AlignCenter)
+            self.preview.setFixedSize(318, 179)
+            s.addWidget(self.preview)
+            self.name_lbl = QLabel(objectName="title", wordWrap=True)
+            s.addWidget(self.name_lbl)
+            self.info_lbl = QLabel(objectName="muted")
+            s.addWidget(self.info_lbl)
+
+            s.addSpacing(4)
+            s.addWidget(QLabel("PALETA (VISTA PREVIA)", objectName="section"))
+            self.palette_view = PaletteView()
+            s.addWidget(self.palette_view)
+
+            s.addSpacing(4)
+            s.addWidget(QLabel("COLORES", objectName="section"))
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(8)
+            grid.addWidget(QLabel("Backend"), 0, 0)
+            self.backend = QComboBox()
+            self.backend.addItems(BACKENDS)
+            self.backend.setCurrentText(self.cfg["backend"])
+            self.backend.currentTextChanged.connect(lambda v: self.set_opt("backend", v, palette=True))
+            grid.addWidget(self.backend, 0, 1)
+
+            grid.addWidget(QLabel("Saturación"), 1, 0)
+            sat_row = QHBoxLayout()
+            self.sat = QSlider(Qt.Horizontal, minimum=0, maximum=100, value=int(self.cfg["saturate"]))
+            self.sat_lbl = QLabel(objectName="muted")
+            self.sat_lbl.setFixedWidth(52)
+            self.sat.valueChanged.connect(self.on_sat)
+            self.sat.sliderReleased.connect(lambda: self.set_opt("saturate", self.sat.value(), palette=True))
+            sat_row.addWidget(self.sat, 1)
+            sat_row.addWidget(self.sat_lbl)
+            grid.addLayout(sat_row, 1, 1)
+            self.on_sat(self.sat.value())
+
+            self.light = QCheckBox("Tema claro")
+            self.light.setChecked(bool(self.cfg["light"]))
+            self.light.toggled.connect(lambda v: self.set_opt("light", v, palette=True))
+            grid.addWidget(self.light, 2, 0, 1, 2)
+            self.apply_colors = QCheckBox("Aplicar a barra, Hyprland, terminal y dunst")
+            self.apply_colors.setChecked(bool(self.cfg["apply_colors"]))
+            self.apply_colors.toggled.connect(lambda v: self.set_opt("apply_colors", v))
+            grid.addWidget(self.apply_colors, 3, 0, 1, 2)
+            self.rofi = QCheckBox("Aplicar también a rofi (launcher)")
+            self.rofi.setChecked(bool(self.cfg["rofi_colors"]))
+            self.rofi.toggled.connect(lambda v: self.set_opt("rofi_colors", v))
+            grid.addWidget(self.rofi, 4, 0, 1, 2)
+            s.addLayout(grid)
+
+            s.addSpacing(4)
+            s.addWidget(QLabel("FONDO", objectName="section"))
+            trow = QHBoxLayout()
+            trow.addWidget(QLabel("Transición"))
+            self.transition = QComboBox()
+            self.transition.addItems(TRANSITIONS)
+            self.transition.setCurrentText(self.cfg["transition"])
+            self.transition.currentTextChanged.connect(lambda v: self.set_opt("transition", v))
+            trow.addWidget(self.transition, 1)
+            s.addLayout(trow)
+            if not shutil.which("mpvpaper"):
+                warn = QLabel("Videos: instala mpvpaper\n(sudo dnf install mpvpaper)", objectName="muted")
+                s.addWidget(warn)
+
+            s.addStretch(1)
+            self.apply_btn = QPushButton("Aplicar fondo", objectName="apply")
+            self.apply_btn.clicked.connect(self.apply_selected)
+            s.addWidget(self.apply_btn)
+
+            act = QAction(self, shortcut=QKeySequence(Qt.Key_Escape), triggered=self.close)
+            self.addAction(act)
+            act2 = QAction(self, shortcut=QKeySequence(Qt.Key_Return), triggered=self.apply_selected)
+            self.addAction(act2)
+
+        def apply_style(self):
+            self.pal = wal_palette()
+            self.setStyleSheet(stylesheet(self.pal))
+
+        # ---------- carpeta y miniaturas
+        def load_folder(self):
+            folder = Path(self.cfg["folder"]).expanduser()
+            self.folder_btn.setText("Carpeta: " + (folder.name or str(folder)))
+            self.model.clear()
+            self.items.clear()
+            files = list_wallpapers(folder)
+            for f in files:
+                it = QStandardItem(f.name)
+                it.setEditable(False)
+                it.setData(str(f), ROLE_PATH)
+                it.setData(kind_of(f), ROLE_KIND)
+                it.setData(f.name.lower(), ROLE_NAME)
+                it.setToolTip(str(f))
+                it.setIcon(rounded_icon(self.images.get(str(f)), kind_of(f) == "video",
+                                        str(f) == self.current, self.pal["c1"]))
+                self.model.appendRow(it)
+                self.items[str(f)] = it
+                if str(f) not in self.images:
+                    self.pool.start(ThumbTask(f, self.thumb_signals))
+            n_img = sum(kind_of(f) == "image" for f in files)
+            self.set_status(f"{len(files)} fondos ({n_img} imágenes, {len(files) - n_img} videos) en {folder}"
+                            if files else f"No hay imágenes ni videos en {folder}")
+            # seleccionar el actual (o el primero)
+            target = self.items.get(self.current) or (self.model.item(0) if files else None)
+            if target:
+                idx = self.proxy.mapFromSource(target.index())
+                self.view.setCurrentIndex(idx)
+                self.view.scrollTo(idx)
+
+        def on_thumb(self, path, img):
+            self.images[path] = img
+            it = self.items.get(path)
+            if it:
+                it.setIcon(rounded_icon(img, kind_of(path) == "video", path == self.current, self.pal["c1"]))
+            if path == self.selected_path():
+                self.show_preview(path)
+
+        def refresh_icons(self):
+            for path, it in self.items.items():
+                it.setIcon(rounded_icon(self.images.get(path), kind_of(path) == "video",
+                                        path == self.current, self.pal["c1"]))
+
+        def choose_folder(self):
+            d = QFileDialog.getExistingDirectory(self, "Carpeta de fondos", self.cfg["folder"])
+            if d:
+                self.set_opt("folder", d)
+                self.load_folder()
+
+        def refilter(self):
+            self.proxy.invalidateFilter()
+
+        # ---------- selección y vista previa
+        def selected_path(self):
+            idx = self.view.currentIndex()
+            return idx.data(ROLE_PATH) if idx.isValid() else None
+
+        def on_select(self, *_):
+            path = self.selected_path()
+            if not path:
+                return
+            self.show_preview(path)
+            self.palette_view.set_colors(None)
+            self.preview_timer.start()
+
+        def show_preview(self, path):
+            p = Path(path)
+            img = self.images.get(path)
+            pm = QPixmap(318, 179)
+            pm.fill(Qt.transparent)
+            painter = QPainter(pm)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            clip = QPainterPath()
+            clip.addRoundedRect(0, 0, 318, 179, 10, 10)
+            painter.setClipPath(clip)
+            if img is not None and not img.isNull():
+                painter.drawImage(pm.rect(), img)
+            else:
+                painter.fillRect(pm.rect(), QColor(128, 128, 128, 60))
+            painter.end()
+            self.preview.setPixmap(pm)
+            self.name_lbl.setText(p.stem)
+            try:
+                size_mb = p.stat().st_size / 1048576
+            except OSError:
+                size_mb = 0
+            info = ["Video" if kind_of(p) == "video" else "Imagen", p.suffix[1:].upper(), f"{size_mb:.1f} MB"]
+            if kind_of(p) == "image":
+                sz = QImageReader(str(p)).size()
+                if sz.isValid():
+                    info.insert(2, f"{sz.width()}×{sz.height()}")
+            if path == self.current:
+                info.append("● actual")
+            self.info_lbl.setText("  ·  ".join(info))
+
+        def palette_key(self, path):
+            c = self.cfg
+            return f"{path}|{c['backend']}|{c['light']}|{c['saturate']}"
+
+        def request_palette(self):
+            path = self.selected_path()
+            if not path:
+                return
+            key = self.palette_key(path)
+            if key in self.palettes:
+                self.palette_view.set_colors(self.palettes[key])
+                return
+            cfg = dict(self.cfg)
+
+            def work():
+                try:
+                    tmp = Path(tempfile.mkdtemp(prefix="qtwall-"))
+                    src = Path(path)
+                    frame = src
+                    if kind_of(src) == "video" or src.suffix.lower() in {".gif", ".webp"}:
+                        frame = extract_frame(src, tmp / "frame.png")
+                    data = generate_colors(frame, cfg, cache_dir=tmp / "wal")
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    self.bridge.palette.emit(key, data)
+                except Exception as e:
+                    self.bridge.palette.emit(key, {"error": str(e)})
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def on_palette(self, key, data):
+            if "error" in data:
+                self.set_status("Vista previa: " + data["error"].splitlines()[0])
+                return
+            self.palettes[key] = data
+            path = self.selected_path()
+            if path and self.palette_key(path) == key:
+                self.palette_view.set_colors(data)
+
+        # ---------- opciones
+        def set_opt(self, k, v, palette=False):
+            self.cfg[k] = v
+            try:
+                save_json(CONFIG_PATH, self.cfg)
+            except OSError as e:
+                self.set_status(f"No se pudo guardar la configuración: {e}")
+            if palette:
+                self.palette_view.set_colors(None)
+                self.preview_timer.start()
+
+        def on_sat(self, v):
+            self.sat_lbl.setText("original" if v == 0 else f"{v}%")
+
+        # ---------- aplicar
+        def apply_selected(self):
+            path = self.selected_path()
+            if path:
+                self.start_apply(path)
+
+        def apply_random(self):
+            files = [p for p, it in self.items.items()
+                     if self.proxy.mapFromSource(it.index()).isValid() and p != self.current]
+            if not files:
+                return
+            path = random.choice(files)
+            self.view.setCurrentIndex(self.proxy.mapFromSource(self.items[path].index()))
+            self.start_apply(path)
+
+        def start_apply(self, path):
+            if self.busy:
+                return
+            if kind_of(path) == "video" and not shutil.which("mpvpaper"):
+                self.set_status("Para fondos de video instala mpvpaper:  sudo dnf install mpvpaper")
+                return
+            self.busy = True
+            self.apply_btn.setEnabled(False)
+            self.apply_btn.setText("Aplicando…")
+            cfg = dict(self.cfg)
+            self._applying = path
+
+            def work():
+                try:
+                    apply(path, cfg, progress=self.bridge.progress.emit)
+                    self.bridge.finished.emit(True, path)
+                except Exception as e:
+                    self.bridge.finished.emit(False, str(e))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def on_applied(self, ok, msg):
+            self.busy = False
+            self.apply_btn.setEnabled(True)
+            self.apply_btn.setText("Aplicar fondo")
+            if ok:
+                self.current = msg
+                self.apply_style()
+                self.refresh_icons()
+                self.show_preview(msg)
+                self.set_status(f"Fondo aplicado: {Path(msg).name}")
+            else:
+                self.set_status("Error: " + msg.replace("\n", "  "))
+                notify("No se pudo aplicar el fondo", msg, "normal")
+
+        def set_status(self, text):
+            self.status.setText(text)
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("qtwall")
+    app.setDesktopFileName("qtwall")     # app_id en Wayland -> reglas de Hyprland
+    app.setStyle("Fusion")
+    w = Window()
+    w.show()
+    return app.exec()
+
+
+# =============================================================================
+#  main
+# =============================================================================
+
+def main():
+    ap = argparse.ArgumentParser(description="Fondo de pantalla (imagen/video) con colores pywal")
+    ap.add_argument("--set", metavar="RUTA", help="aplicar este fondo")
+    ap.add_argument("--random", nargs="?", const="", metavar="CARPETA", help="fondo aleatorio")
+    ap.add_argument("--restore", action="store_true", help="restaurar el último fondo")
+    ap.add_argument("--no-colors", action="store_true", help="no regenerar colores")
+    args = ap.parse_args()
+
+    cfg = load_config()
+    try:
+        if args.restore:
+            restore(cfg)
+        elif args.set:
+            apply(args.set, cfg, colors=not args.no_colors)
+            notify("Fondo de pantalla", Path(args.set).name)
+        elif args.random is not None:
+            files = list_wallpapers(args.random or cfg["folder"])
+            cur = load_json(STATE_PATH, {}).get("path")
+            files = [f for f in files if str(f) != cur] or files
+            if not files:
+                raise RuntimeError("No hay fondos en la carpeta")
+            f = random.choice(files)
+            apply(f, cfg, colors=not args.no_colors)
+            notify("Fondo de pantalla", f.name)
+        else:
+            return run_gui()
+    except Exception as e:
+        print(f"qtwall: {e}", file=sys.stderr)
+        notify("qtwall", str(e), "normal")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -30,8 +30,12 @@ sudo dnf update -y
 echo "Habilitando repositorios RPM Fusion para drivers y multimedia..."
 sudo dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
                     https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
-# Para Hyprland y herramientas relacionadas
-sudo dnf copr enable -y < /dev/null solopasha/hyprland 
+# Para Hyprland y herramientas relacionadas.
+# solopasha/hyprland está abandonado (sin builds para Fedora 44+); sdegler/hyprland es
+# su continuación. OJO: sdegler trae Hyprland >= 0.57, que ya NO lee hyprland.conf
+# (solo hyprland.lua). Ver README: "Hyprland 0.57 y la configuración en Lua".
+sudo dnf copr remove -y solopasha/hyprland 2>/dev/null || true
+sudo dnf copr enable -y < /dev/null sdegler/hyprland
 
 # Para Yazi (terminal file manager)
 sudo dnf copr enable -y < /dev/null varlad/yazi 
@@ -47,13 +51,19 @@ PAQUETES=(
     # Python y Qt (Desarrollo)
     python3 python3-pip python3-devel python3-gobject python3-neovim
     qt6-qtbase-devel qt6-qtsvg qt6-qtvirtualkeyboard qt6-qtmultimedia
+    # qtshell: qtbar (C++/QML + layer-shell) y qtwall (PySide6)
+    qt6-qtdeclarative-devel layer-shell-qt-devel python3-pyside6 rsync
     
     # Desarrollo GTK/Wayland
     gtk3-devel gtk-layer-shell-devel pango-devel gdk-pixbuf2-devel cairo-devel glib2-devel libdbusmenu-glib-devel libdbusmenu-gtk3-devel 
     
     # Entorno Hyprland
-    hyprland hypridle hyprlock dunst fastfetch kitty yazi rofi-wayland eww-git
-    grim slurp light pamixer ydotool sddm luarocks ImageMagick ImageMagick-devel
+    hyprland hypridle hyprlock xdg-desktop-portal-hyprland dunst fastfetch kitty yazi rofi-wayland
+    grim slurp light brightnessctl pamixer playerctl ydotool sddm luarocks ImageMagick ImageMagick-devel
+    # Fondos: imágenes (swww), videos (mpvpaper), fotogramas/miniaturas (ffmpeg de RPM Fusion)
+    swww mpvpaper ffmpeg
+    # Applets
+    blueman network-manager-applet polkit-gnome
     # Terminal y Extras
     zsh neovim flatpak bluez tuned-ppd
     
@@ -72,7 +82,8 @@ sudo systemctl enable --now bluetooth.service
 echo "Configurando SDDM como gestor de inicio de sesión principal..."
 sudo systemctl disable gdm.service 2>/dev/null || true
 sudo systemctl enable --force sddm.service
-sudo pip3 install pywal
+# pywal16 (fork mantenido de pywal; qtwall usa PYWAL_CACHE_DIR para la vista previa)
+pip3 install --user --upgrade pywal16
 
 # ---------------------------- Configuración de Oh My Zsh --------------------------------------- 
 echo "Configurando Oh My Zsh..." 
@@ -112,7 +123,8 @@ cd "$DOTFILES_DIR"
 
 rm -f "$HOME/.zshrc"
 
-carpetas=(dunst eww fastfetch hyprland kitty nvim pywal rofi yazi zsh)
+# eww ya no se usa (lo reemplaza qtshell); su carpeta queda en el repo como referencia.
+carpetas=(dunst fastfetch hyprland kitty nvim pywal qtshell rofi yazi zsh)
 
 for carpeta in "${carpetas[@]}"; do
     if [ -d "$carpeta" ]; then
@@ -124,6 +136,35 @@ for carpeta in "${carpetas[@]}"; do
 done 
 
 cp -r "$DOTFILES_DIR/WallPapers" "$HOME/Documentos/"
+
+# --------------------------- qtshell (barra + fondos) -----------------------------------
+
+echo "Compilando qtbar..."
+cmake -S "$HOME/.config/qtshell/bar" -B "$HOME/.config/qtshell/bar/build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$HOME/.config/qtshell/bar/build" -j"$(nproc)"
+chmod +x "$HOME/.config/qtshell/start.sh" "$HOME/.config/qtshell/bar/start.sh" \
+         "$HOME/.config/qtshell/wallpaper/qtwall" "$HOME/.config/hypr/scripts/"*.sh
+
+# Entrada en el lanzador para qtwall
+mkdir -p "$HOME/.local/share/applications"
+cat > "$HOME/.local/share/applications/qtwall.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Fondos de pantalla
+Comment=Cambiar el fondo (imagen o video) y los colores del sistema
+Exec=$HOME/.config/qtshell/wallpaper/qtwall
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupWMClass=qtwall
+DESKTOP
+
+# Colores de pywal en dunst (drop-in)
+mkdir -p "$HOME/.config/dunst/dunstrc.d"
+ln -sf "$HOME/.cache/wal/dunstrc" "$HOME/.config/dunst/dunstrc.d/99-wal.conf"
+
+# Primer tema de colores a partir de un fondo
+"$HOME/.config/qtshell/wallpaper/qtwall" --set "$HOME/Documentos/WallPapers/Wall_1.jpg" || true
 
 # -------------- Configuración de networkmanager-dmenu y rofi-bluetooth ------------------
 

@@ -1,0 +1,87 @@
+# qtbar
+
+Barra superior, sidebar y pomodoro para Hyprland en Qt 6 (C++ + QML + layer-shell-qt).
+Reemplaza por completo la configuración de eww (topbar, topbar_sec, sidebar,
+sidebar_sec, pomodoro, auto_bar.sh y todos sus scripts).
+
+## Compilar
+
+    sudo dnf install layer-shell-qt-devel qt6-qtbase-devel qt6-qtdeclarative-devel cmake gcc-c++
+    cmake -S ~/.config/qtshell/bar -B ~/.config/qtshell/bar/build -DCMAKE_BUILD_TYPE=Release
+    cmake --build ~/.config/qtshell/bar/build -j
+
+## Arrancar
+
+En `hyprland.conf`:
+
+    exec-once = ~/.config/qtshell/start.sh     # barra + fondo (ver ../README.md)
+
+    layerrule = blur, qtbar-sidebar
+    layerrule = ignorezero, qtbar-sidebar
+    layerrule = blur, qtbar-pomodoro
+    layerrule = ignorezero, qtbar-pomodoro
+    # opcional, blur detrás de las islas:  layerrule = blur, qtbar / ignorezero, qtbar
+
+Reiniciar: `~/.config/qtshell/bar/start.sh &`  (o `pkill -x qtbar; ~/.config/qtshell/bar/build/qtbar &`)
+
+## Comandos (para atajos de teclado)
+
+    qtbar msg pomodoro toggle   # iniciar / pausar
+    qtbar msg pomodoro reset
+    qtbar msg pomodoro skip     # siguiente fase
+    qtbar msg pomodoro show     # desplegar / plegar controles junto al reloj
+    qtbar msg pomodoro log      # abrir / cerrar el registro de sesiones
+    qtbar msg pomodoro history  # resumen en texto (hoy, racha, total)
+    qtbar msg pomodoro status
+    qtbar msg sidebar toggle
+
+Ya configurado: `SUPER+ALT+P` → `qtbar msg pomodoro show`
+
+## Pomodoro
+
+Clic en el reloj (o en el tiempo de la isla) despliega los controles **en la barra,
+a la izquierda del reloj**: sesiones del ciclo, ⏹ ▶/⏸ ⏭ y el resumen de hoy (󰋚 N · Mm).
+Clic en ese resumen abre el **registro de sesiones** justo debajo: sesiones y minutos
+de hoy, racha de días, gráfica de los últimos 7 días y las últimas sesiones.
+Mientras corre y está plegado, queda una isla compacta con el tiempo y una barra de progreso.
+Rueda del ratón sobre el tiempo: ±1 minuto. Clic central: play/pausa.
+
+- Estado actual: `~/.cache/qtbar/pomodoro.json` (sobrevive a reinicios).
+- Registro: `~/.local/share/qtshell/pomodoro_history.jsonl`, una línea JSON por sesión
+  de trabajo: `start`, `end`, `seconds`, `minutes`, `completed` (false = saltada o
+  reiniciada; solo se guardan si duraron ≥ 1 min), `planned`.
+
+## Isla derecha
+
+Icono y texto van como elementos separados, con `Config.iconTextGap` (5 px) entre
+ellos; entre módulos, `Config.sideSpacing`. Al pasar el ratón por:
+
+- **Red:** tarjeta con SSID, calidad de señal, tráfico ↓/↑ en vivo, velocidad de
+  enlace, frecuencia/canal, seguridad, IP, puerta de enlace, DNS, interfaz y BSSID
+  (en Ethernet: velocidad del puerto).
+- **Bluetooth:** adaptador y cada dispositivo conectado (tipo, batería, dirección, estado).
+- **Mando:** el icono 󰊗 solo aparece si hay un mando conectado (udev
+  `ID_INPUT_JOYSTICK`; vale para GameSir en modo Xbox/Switch/DS4, por dock USB o
+  Bluetooth). La tarjeta muestra nombre, marca, conexión, dock/receptor, batería (si
+  el driver la publica), ID USB, driver y nodo `/dev/input`.
+
+## Estructura
+
+| Archivo | Qué hace |
+|---|---|
+| `qml/Config.qml` | Monitor principal, tamaños, fuentes, comandos de cada clic |
+| `qml/Icons.qml` | Iconos Nerd Font y mapa clase-de-ventana → icono/nombre |
+| `qml/Bar.qml` | Distribución de islas (principal / secundaria) |
+| `qml/*.qml` | Cada módulo (Workspaces, Clock, SideStuff, Spotify, Gpu…) |
+| `src/hyprland.cpp` | Socket de eventos de Hyprland: workspaces, foco, urgentes, ventana activa |
+| `src/sysinfo.cpp` | CPU, RAM, temperatura, disco, batería, red (nmcli), Bluetooth (D-Bus), GPU AMD |
+| `src/media.cpp` | Spotify vía MPRIS (D-Bus, por eventos) |
+| `src/theme.cpp` | Colores de pywal; se recargan solos al ejecutar `wal` |
+| `qml/Sidebar.qml`, `CoreGraph.qml`, `Section.qml` | Sidebar (CPU por núcleo, memoria, GPUs) |
+| `qml/InfoPopup.qml` | Tarjetas de red, bluetooth y mando (al pasar el ratón) |
+| `qml/PomodoroIsland.qml` | Isla del pomodoro junto al reloj (compacta / controles desplegados) |
+| `qml/PomodoroPanel.qml` | Panel del registro de sesiones |
+| `src/pomodoro.cpp` | Lógica del pomodoro, registro de sesiones, notificaciones (D-Bus) y sonido |
+| `src/barmanager.cpp` | Barra por monitor, sidebar (secundaria si hay 2+) y panel; se recrean al conectar/desconectar |
+
+Los QML se leen desde disco: para cambios de estilo basta con reiniciar qtbar, no hace falta recompilar.

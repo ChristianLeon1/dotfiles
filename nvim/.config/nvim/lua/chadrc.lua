@@ -6,7 +6,7 @@
 local M = {}
 
 M.base46 = {
-  theme = "hiberbee",
+  theme = "bearded-arc",
   -- transparency = true,
   -- hl_override = {
   -- 	Comment = { italic = true },

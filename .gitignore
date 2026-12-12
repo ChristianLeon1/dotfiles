@@ -1,0 +1,6 @@
+# Compilación de qtbar y cachés
+qtshell/.config/qtshell/bar/build/
+__pycache__/
+*.pyc
+*.bak
+*.bak-*
