@@ -68,4 +68,8 @@ private:
     QHash<QString, int> m_urgent; // address -> workspace id
     QString m_activeClass;
     QString m_activeTitle;
+
+private:
+    bool luaDispatch();
+    int m_luaDispatch = -1;   // -1 sin detectar, 0 hyprlang, 1 Lua (>= 0.57)
 };

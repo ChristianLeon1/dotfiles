@@ -43,7 +43,7 @@ QtObject {
 
     readonly property string shutdownCmd: "systemctl poweroff"
     readonly property string rebootCmd: "systemctl reboot"
-    readonly property string logoutCmd: "hyprctl dispatch exit"
+    readonly property string logoutCmd: "~/.config/hypr/scripts/hyprcompat dispatch exit"
     readonly property string suspendCmd: "systemctl suspend"
     readonly property string hibernateCmd: "systemctl hibernate"
 

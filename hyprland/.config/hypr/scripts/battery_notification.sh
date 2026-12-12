@@ -32,12 +32,12 @@ while true; do
         if [ "$CAPACITY" -le 10 ]; then
             if [ "$NOTIFIED_10" = "false" ]; then
                 notify-send -u critical "⚡ BATERÍA CRÍTICA" "Iniciando el modo de ahorro de energía. Nivel al $CAPACITY%." 
-                hyprctl keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
+                "$HOME/.config/hypr/scripts/hyprcompat" keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
                 killall mpvpaper
                 swww img "$WALL_STATIC" --transition-type simple
             
-                hyprctl keyword decoration:shadow:enabled 0
-                hyprctl keyword animations:enabled 0
+                "$HOME/.config/hypr/scripts/hyprcompat" keyword decoration:shadow:enabled 0
+                "$HOME/.config/hypr/scripts/hyprcompat" keyword animations:enabled 0
             
                 powerprofilesctl set power-saver
 

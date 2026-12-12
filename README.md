@@ -45,9 +45,23 @@ cmake --build ~/.config/qtshell/bar/build -j
 
 ## Hyprland 0.57 y la configuración en Lua
 
-Esta configuración es para **Hyprland ≤ 0.56** (formato `hyprland.conf`).
-Desde la **0.57** Hyprland ya no lee `hyprland.conf`: solo `hyprland.lua`.
-El copr `solopasha/hyprland` está abandonado y `install.sh` usa ahora
-`sdegler/hyprland`, que trae la 0.57: hasta migrar la configuración a Lua,
-una instalación nueva no arrancará con esta config. hyprlock e hypridle siguen
-usando su formato de siempre.
+Desde la **0.57** Hyprland ya no lee `hyprland.conf`, solo `hyprland.lua`.
+Este repo trae **las dos** en `hyprland/.config/hypr/`:
+
+| Archivo | Lo usa |
+|---|---|
+| `hyprland.conf` | Hyprland ≤ 0.56 (la 0.51 de Fedora 43) |
+| `hyprland.lua` | Hyprland ≥ 0.57 (copr `sdegler/hyprland`, Fedora 44/45) |
+| `scripts/hyprcompat` | Scripts, qtwall y el gestor de monitores: traduce `hyprctl keyword` / `dispatch` a `hyprctl eval` en la 0.57 |
+| `~/.config/wal/templates/colors-hyprland.lua` | Plantilla de pywal: colores de bordes para `hyprland.lua` |
+
+hyprlock e hypridle siguen usando sus `.conf` también en la 0.57.
+**Si cambias algo de Hyprland, cámbialo en los dos archivos** hasta actualizar.
+
+### Actualizar Fedora 43 → 45 y Hyprland 0.51 → 0.57
+
+```
+~/dotfiles/fedora-upgrade.sh pre     # revisa, respalda, cambia el copr y descarga
+sudo dnf system-upgrade reboot       # instala (lo ofrece el paso anterior)
+~/dotfiles/fedora-upgrade.sh post    # ya en Fedora 45: verifica hyprland.lua, recompila qtbar
+```

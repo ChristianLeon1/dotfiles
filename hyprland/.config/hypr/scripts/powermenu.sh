@@ -31,6 +31,6 @@ case $chosen in
       eval 'sleep 1 && systemctl suspend'
       ;;
     $logout)
-      eval "hyprctl dispatch exit"
+      "$HOME/.config/hypr/scripts/hyprcompat" dispatch exit
       ;;
 esac

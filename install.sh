@@ -61,7 +61,7 @@ PAQUETES=(
     hyprland hypridle hyprlock xdg-desktop-portal-hyprland dunst fastfetch kitty yazi rofi-wayland
     grim slurp light brightnessctl pamixer playerctl ydotool sddm luarocks ImageMagick ImageMagick-devel
     # Fondos: imágenes (swww), videos (mpvpaper), fotogramas/miniaturas (ffmpeg de RPM Fusion)
-    swww mpvpaper ffmpeg
+    swww mpvpaper ffmpeg lua
     # Applets
     blueman network-manager-applet polkit-gnome
     # Terminal y Extras

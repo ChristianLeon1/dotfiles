@@ -1,4 +1,5 @@
 #include "hyprland.h"
+#include <QRegularExpression>
 
 #include <QDir>
 #include <QFileInfo>
@@ -92,9 +93,40 @@ QByteArray Hyprland::request(const QByteArray &cmd) const
     return out;
 }
 
+// Hyprland >= 0.57 (config Lua) espera dispatchers como expresiones Lua:
+// "workspace 3" -> hl.dsp.focus({ workspace = 3 }). Se detecta una sola vez.
+bool Hyprland::luaDispatch()
+{
+    if (m_luaDispatch < 0) {
+        const QJsonObject v = QJsonDocument::fromJson(request("j/version")).object();
+        static const QRegularExpression re(QStringLiteral("(\\d+)\\.(\\d+)"));
+        const auto m = re.match(v.value(QLatin1String("version")).toString()
+                                + QLatin1Char(' ') + v.value(QLatin1String("tag")).toString());
+        if (!m.hasMatch())
+            return false;          // sin respuesta: reintentar la próxima vez
+        const int major = m.captured(1).toInt(), minor = m.captured(2).toInt();
+        m_luaDispatch = (major > 0 || minor >= 57) ? 1 : 0;
+    }
+    return m_luaDispatch == 1;
+}
+
 void Hyprland::dispatch(const QString &args)
 {
-    request("dispatch " + args.toUtf8());
+    QString cmd = args.trimmed();
+    if (luaDispatch() && !cmd.contains(QLatin1Char('('))) {
+        const QString name = cmd.section(QLatin1Char(' '), 0, 0);
+        const QString arg  = cmd.section(QLatin1Char(' '), 1).trimmed();
+        bool isNum = false;
+        arg.toInt(&isNum);
+        if (name == QLatin1String("workspace"))
+            cmd = QStringLiteral("hl.dsp.focus({ workspace = %1 })")
+                      .arg(isNum ? arg : QLatin1Char('"') + arg + QLatin1Char('"'));
+        else if (name == QLatin1String("exit"))
+            cmd = QStringLiteral("hl.dsp.exit()");
+        else if (name == QLatin1String("exec"))
+            cmd = QStringLiteral("hl.dsp.exec_cmd(\"%1\")").arg(QString(arg).replace(QLatin1Char('"'), QLatin1String("\\\"")));
+    }
+    request("dispatch " + cmd.toUtf8());
 }
 
 void Hyprland::onEventData()

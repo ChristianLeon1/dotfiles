@@ -18,12 +18,12 @@ case "$CHOICE" in
     "$OP_AHORRO")
         notify-send -u low "Modo Ahorro de Energía" 
         
-        hyprctl keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
         killall mpvpaper
         # swww img "$WALL_STATIC" --transition-type simple
         
-        hyprctl keyword decoration:shadow:enabled 0
-        hyprctl keyword animations:enabled 0
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword decoration:shadow:enabled 0
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword animations:enabled 0
         
         # Perfil TuneD para ahorro máximo de batería
         tuned-adm profile powersave
@@ -32,9 +32,9 @@ case "$CHOICE" in
     "$OP_NORMAL")
         notify-send -u normal "Modo Normal" 
         
-        hyprctl keyword monitor "eDP-1, 1920x1080@144, 0x0, 1"
-        hyprctl keyword decoration:shadow:enabled 1
-        hyprctl keyword animations:enabled 1
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword monitor "eDP-1, 1920x1080@144, 0x0, 1"
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword decoration:shadow:enabled 1
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword animations:enabled 1
         sleep 0.5
         # swww img "$WALL_STATIC" --transition-type simple
         
@@ -45,13 +45,13 @@ case "$CHOICE" in
     "$OP_JUEGO")
         notify-send -u critical "Modo Juego"
         
-        hyprctl keyword monitor "eDP-1, 1920x1080@144, 0x0, 1"
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword monitor "eDP-1, 1920x1080@144, 0x0, 1"
         
         killall mpvpaper
         # swww img "$WALL_STATIC" --transition-type simple
         
-        hyprctl keyword decoration:shadow:enabled 0
-        hyprctl keyword animations:enabled 1
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword decoration:shadow:enabled 0
+        "$HOME/.config/hypr/scripts/hyprcompat" keyword animations:enabled 1
         
         # Perfil TuneD para juegos (prioriza baja latencia y alto rendimiento)
         tuned-adm profile throughput-performance 

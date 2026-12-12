@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+hyprcompat: hyprctl con la sintaxis de siempre en cualquier versión de Hyprland.
+
+Hyprland >= 0.57 usa configuración Lua: ahí `hyprctl keyword` ya no funciona y
+`hyprctl dispatch` espera expresiones Lua (hl.dsp.*). Este script recibe las
+órdenes en el formato antiguo y, si Hyprland es >= 0.57, las traduce a
+`hyprctl eval` / `hyprctl dispatch 'hl.dsp...'`. En versiones anteriores las
+pasa tal cual a hyprctl.
+
+    hyprcompat keyword monitor "eDP-1, 1920x1080@60, 0x0, 1"
+    hyprcompat keyword decoration:shadow:enabled 0
+    hyprcompat dispatch dpms off
+    hyprcompat dispatch exit
+    hyprcompat batch "keyword monitor HDMI-A-1,disable ; keyword animations:enabled 1"
+
+Forzar un modo: HYPRCOMPAT=lua | HYPRCOMPAT=legacy
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def hyprctl(*args):
+    r = subprocess.run(["hyprctl", *args], capture_output=True, text=True)
+    out = (r.stdout + r.stderr).strip()
+    if out:
+        print(out)
+    return r.returncode
+
+
+def is_lua():
+    mode = os.environ.get("HYPRCOMPAT", "").lower()
+    if mode in ("lua", "legacy"):
+        return mode == "lua"
+    try:
+        info = json.loads(subprocess.run(["hyprctl", "version", "-j"], capture_output=True,
+                                         text=True, timeout=3).stdout)
+        text = f"{info.get('version', '')} {info.get('tag', '')}"
+    except Exception:
+        return False
+    m = re.search(r"(\d+)\.(\d+)", text)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (0, 57)
+
+
+# ------------------------------------------------------------- traducción a Lua
+
+def lua_str(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+COLOR = re.compile(r"^(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|0x[0-9a-fA-F]{6,8})$")
+
+
+def lua_value(raw):
+    v = raw.strip()
+    low = v.lower()
+    if low in ("true", "yes", "on"):
+        return "true"
+    if low in ("false", "no", "off"):
+        return "false"
+    if re.fullmatch(r"-?\d+(\.\d+)?", v):
+        return v
+    parts = v.split()
+    # Degradado: "rgba(..) rgba(..) 45deg"
+    if len(parts) > 1 and all(COLOR.match(p) or re.fullmatch(r"-?\d+deg", p) for p in parts):
+        colors = [lua_str(p) for p in parts if COLOR.match(p)]
+        angle = next((p[:-3] for p in parts if p.endswith("deg")), "0")
+        return "{ colors = { %s }, angle = %s }" % (", ".join(colors), angle)
+    return lua_str(v)
+
+
+def monitor_lua(rule):
+    """'NAME, mode, pos, scale[, mirror, SRC][, transform, N][, bitdepth, N][, vrr, N]' o 'NAME, disable'."""
+    f = [x.strip() for x in rule.split(",")]
+    name = f[0]
+    if len(f) > 1 and f[1] in ("disable", "disabled"):
+        return "hl.monitor({ output = %s, disabled = true })" % lua_str(name)
+    spec = {"output": lua_str(name)}
+    for key, idx in (("mode", 1), ("position", 2), ("scale", 3)):
+        if len(f) > idx and f[idx]:
+            spec[key] = lua_str(f[idx])
+    extra = f[4:]
+    for i in range(0, len(extra) - 1, 2):
+        k, val = extra[i], extra[i + 1]
+        if k == "mirror":
+            spec["mirror"] = lua_str(val)
+        elif k in ("transform", "bitdepth", "vrr"):
+            spec[k] = val
+    body = ", ".join(f"{k} = {v}" for k, v in spec.items())
+    return "hl.monitor({ %s })" % body
+
+
+def keyword_lua(key, value):
+    if key == "monitor":
+        return monitor_lua(value)
+    return "hl.config({ [%s] = %s })" % (lua_str(key.replace(":", ".")), lua_value(value))
+
+
+def dispatch_lua(args):
+    if not args:
+        raise ValueError("dispatch sin argumentos")
+    d, rest = args[0], args[1:]
+    if "(" in d:                       # ya es Lua: hl.dsp....
+        return " ".join(args)
+    if d == "dpms":
+        action = rest[0] if rest else "toggle"
+        mon = f", monitor = {lua_str(rest[1])}" if len(rest) > 1 else ""
+        return 'hl.dsp.dpms({ action = %s%s })' % (lua_str(action), mon)
+    if d == "exit":
+        return "hl.dsp.exit()"
+    if d == "exec":
+        return "hl.dsp.exec_cmd(%s)" % lua_str(" ".join(rest))
+    if d == "workspace" and rest:
+        ws = rest[0]
+        return "hl.dsp.focus({ workspace = %s })" % (ws if ws.isdigit() else lua_str(ws))
+    if d == "killactive":
+        return "hl.dsp.window.close()"
+    raise ValueError(f"dispatcher '{d}' sin traducción a Lua; usa: hyprctl dispatch 'hl.dsp...'")
+
+
+# ------------------------------------------------------------------------ main
+
+def split_cmd(cmd):
+    cmd = cmd.strip()
+    word, _, rest = cmd.partition(" ")
+    return word, rest.strip()
+
+
+def to_lua(word, rest):
+    """Devuelve ('eval'|'dispatch', código Lua)."""
+    if word == "keyword":
+        key, _, value = rest.partition(" ")
+        return "eval", keyword_lua(key, value)
+    if word == "dispatch":
+        return "dispatch", dispatch_lua(rest.split())
+    raise ValueError(f"orden no soportada: {word}")
+
+
+def main(argv):
+    if not argv:
+        print(__doc__.strip())
+        return 2
+    lua = is_lua()
+    word = argv[0]
+
+    if word == "batch":
+        cmds = [c for c in " ".join(argv[1:]).split(";") if c.strip()]
+        if not lua:
+            return hyprctl("--batch", " ; ".join(c.strip() for c in cmds))
+        code = []
+        for c in cmds:
+            kind, expr = to_lua(*split_cmd(c))
+            code.append(expr if kind == "eval" else f"hl.dispatch({expr})")
+        return hyprctl("eval", "\n".join(code))
+
+    if not lua:
+        return hyprctl(*argv)
+    if word == "keyword" and len(argv) >= 3:
+        return hyprctl("eval", keyword_lua(argv[1], " ".join(argv[2:])))
+    if word == "dispatch":
+        return hyprctl("dispatch", dispatch_lua(argv[1:]))
+    return hyprctl(*argv)          # monitors, clients, reload... no cambian
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ValueError as e:
+        print(f"hyprcompat: {e}", file=sys.stderr)
+        sys.exit(1)

@@ -241,7 +241,12 @@ def apply_hyprland_colors(colors):
         f"keyword decoration:shadow:color {hex_rgba(c['color11'])}",
         f"keyword decoration:shadow:color_inactive {hex_rgba(c['color1'])}",
     ])
-    run(["hyprctl", "--batch", batch], timeout=5)
+    # hyprcompat traduce a `hyprctl eval` en Hyprland >= 0.57 (config Lua)
+    compat = Path.home() / ".config/hypr/scripts/hyprcompat"
+    if compat.exists():
+        run([str(compat), "batch", batch], timeout=5)
+    else:
+        run(["hyprctl", "--batch", batch], timeout=5)
 
 
 def mix(a, b, t):

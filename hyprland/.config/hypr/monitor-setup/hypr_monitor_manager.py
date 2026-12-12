@@ -137,7 +137,10 @@ def apply_config(config_dict):
 
     rules = [monitor_rule(mon, cfg) for mon, cfg in items]
     batch = " ; ".join(f"keyword monitor {r}" for r in rules)
-    result = subprocess.run(["hyprctl", "--batch", batch], capture_output=True, text=True)
+    # hyprcompat traduce a `hyprctl eval` en Hyprland >= 0.57 (config Lua)
+    compat = os.path.expanduser("~/.config/hypr/scripts/hyprcompat")
+    cmd = [compat, "batch", batch] if os.path.exists(compat) else ["hyprctl", "--batch", batch]
+    result = subprocess.run(cmd, capture_output=True, text=True)
     out = (result.stdout + result.stderr).strip()
     if result.returncode != 0 or any(l.strip() not in ("", "ok") for l in out.splitlines()):
         notify(f"Hyprland respondió:\n{out}", urgency="critical")
