@@ -44,8 +44,22 @@ def run_cmd(cmd_list):
         return ""
 
 
+def panel_output():
+    """Nombre del panel interno (eDP), que nunca pasa por la copia entre GPUs."""
+    import glob
+    for path in glob.glob("/sys/class/drm/card*-eDP-*"):
+        return os.path.basename(path).split("-", 1)[1]
+    return None
+
+
 def rofi_menu(options: list, prompt: str, lines=None, custom_input=False):
     cmd = ["rofi", "-dmenu", "-p", prompt, "-i"]
+    # rofi se abre siempre en el panel interno: si el HDMI está congelado, rofi
+    # se abría ahí invisible y, al capturar todo el teclado, parecía que la
+    # tecla líder y los atajos de workspaces dejaban de funcionar.
+    panel = panel_output()
+    if panel:
+        cmd.extend(["-m", panel])
     if lines:
         cmd.extend(["-l", str(lines)])
 
@@ -70,6 +84,8 @@ def get_monitors_data():
     try:
         output = run_cmd(["hyprctl", "monitors", "all", "-j"])
         data = json.loads(output)
+        # mirrorOf viene como ID ("0"), no como nombre: se traduce a nombre
+        id_to_name = {str(m["id"]): m["name"] for m in data}
 
         monitors_dict = {}
         for m in data:
@@ -85,7 +101,8 @@ def get_monitors_data():
                 "width": m["width"],
                 "height": m["height"],
                 "disabled": m.get("disabled", False),
-                "mirror_of": None if m.get("mirrorOf", "none") in ("none", "", None) else m["mirrorOf"],
+                "mirror_of": None if str(m.get("mirrorOf", "none")) in ("none", "", "None")
+                else id_to_name.get(str(m["mirrorOf"]), str(m["mirrorOf"])),
             }
         return monitors_dict
     except Exception as e:
@@ -108,6 +125,198 @@ def monitor_rule(mon, cfg):
     return rule
 
 
+# -------------------------------------------
+#   Multi-GPU (HDMI en la dedicada, eDP en la integrada)
+# -------------------------------------------
+# Cambiar el modo de un monitor de la GPU secundaria mientras tiene un cuadro
+# pendiente deja la imagen congelada ("page-flip cancelled by modeset") hasta
+# reconectar el cable. Apagarlo antes y encenderlo con la regla nueva hace lo
+# mismo que reconectar: un modeset limpio.
+
+
+def connector_card(name):
+    import glob
+    for path in glob.glob(f"/sys/class/drm/card*-{name}"):
+        return os.path.basename(path).split("-", 1)[0]
+    return None
+
+
+def secondary_gpu_monitors(names):
+    """Monitores que no están en la GPU del panel interno (la principal)."""
+    primary = next((connector_card(n) for n in names if n.startswith("eDP")), None)
+    if not primary:
+        return []
+    return [n for n in names if connector_card(n) not in (None, primary)]
+
+
+def hypr_batch(batch):
+    compat = os.path.expanduser("~/.config/hypr/scripts/hyprcompat")
+    cmd = [compat, "batch", batch] if os.path.exists(compat) else ["hyprctl", "--batch", batch]
+    return cmd, subprocess.run(cmd, capture_output=True, text=True)
+
+
+# Reconexión por software
+# -------------------------
+# Causa real del congelamiento (log de aquamarine): al cambiar el modo en vivo
+# solo se reasignan los buffers de la iGPU; la copia en la dGPU se queda con el
+# tamaño del modo anterior y `drmModeAddFB2` falla -> imagen congelada. Cuando
+# el cable se reconecta, el output se crea desde cero con el modo correcto.
+# Así que se hace lo mismo sin tocar el cable: escribir "off" y luego "detect"
+# en /sys/class/drm/cardN-<conector>/status y emitir un evento HOTPLUG=1 en
+# /sys/class/drm/cardN/uevent. Necesita permiso de escritura en ambos: ver
+# install-udev-rule.sh.
+
+INSTALL_HINT = "Ejecuta una vez: sudo ~/.config/hypr/monitor-setup/install-udev-rule.sh"
+
+
+def connector_status_path(name):
+    import glob
+    for path in glob.glob(f"/sys/class/drm/card*-{name}/status"):
+        return path
+    return None
+
+
+def card_uevent_path(name):
+    card = connector_card(name)
+    return f"/sys/class/drm/{card}/uevent" if card else None
+
+
+def can_replug(name):
+    paths = (connector_status_path(name), card_uevent_path(name))
+    return all(p and os.access(p, os.W_OK) for p in paths)
+
+
+def _write_status(name, value):
+    with open(connector_status_path(name), "w") as f:
+        f.write(value)
+    # amdgpu cambia el estado pero no emite el evento de hotplug: se envía uno
+    # sintético a la tarjeta para que aquamarine vuelva a leer los conectores.
+    import uuid
+    with open(card_uevent_path(name), "w") as f:
+        f.write(f"change {uuid.uuid4()} HOTPLUG=1")
+
+
+def _wait_listed(names, present, timeout):
+    """Espera a que Hyprland deje de listar (present=False) o vuelva a listar
+    (present=True) los monitores."""
+    end = time.time() + timeout
+    while time.time() < end:
+        listed = set(get_monitors_data())
+        if all((n in listed) == present for n in names):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def software_replug(names, rules=None):
+    """Desconecta y reconecta `names` por software. Las `rules` se aplican
+    mientras están desconectados, para que al volver arranquen directamente
+    con el modo nuevo (sin el cambio de modo en vivo que falla)."""
+    try:
+        for n in names:
+            _write_status(n, "off")
+        _wait_listed(names, present=False, timeout=4)
+        if rules:
+            hypr_batch(" ; ".join(f"keyword monitor {r}" for r in rules))
+        time.sleep(0.5)
+    finally:
+        # Pase lo que pase, nunca dejar el conector forzado a apagado.
+        for n in names:
+            try:
+                _write_status(n, "detect")
+            except OSError:
+                pass
+    return _wait_listed(names, present=True, timeout=6)
+
+
+def needs_modeset(info, cfg):
+    """¿Aplicar cfg obliga a cambiar el modo de vídeo (lo que congela el HDMI)?"""
+    if not cfg.get("enabled", True):
+        return False          # apagar no reasigna buffers
+    if info is None or info["disabled"]:
+        return True
+    res = str(cfg.get("res", "preferred"))
+    if "@" not in res or "x" not in res:
+        return True           # preferred / highres / highrr
+    try:
+        w_h, hz = res.replace("Hz", "").split("@")
+        cur_wh, cur_hz = info["current_res"].replace("Hz", "").split("@")
+        return w_h != cur_wh or abs(float(hz) - float(cur_hz)) > 0.5
+    except ValueError:
+        return True
+
+
+def repair_frozen(monitors=None, quiet=False):
+    """Desconecta y reconecta por software los monitores de la GPU secundaria
+    (lo mismo que sacar y meter el cable). Hyprland les vuelve a aplicar su
+    última regla al reconectarse."""
+    info = get_monitors_data()
+    targets = monitors or [m for m in secondary_gpu_monitors(list(info)) if not info[m]["disabled"]]
+    if not targets:
+        if not quiet:
+            notify("No hay monitores en la GPU secundaria activos", urgency="low")
+        return
+    if all(can_replug(m) for m in targets):
+        ok = software_replug(targets)
+        if not quiet or not ok:
+            notify(("Reconectado: " if ok else "⚠ No volvió: ") + ", ".join(targets),
+                   urgency="low" if ok else "critical")
+        return
+    # Sin permiso sobre sysfs: método antiguo (apagar/encender), menos fiable.
+    id_cfg = {}
+    for m in targets:
+        i = info[m]
+        id_cfg[m] = {"enabled": True, "res": i["current_res"], "pos": i["current_pos"],
+                     "scale": i["current_scale"], "transform": i["transform"], "mirror": i["mirror_of"]}
+    hypr_batch(" ; ".join(f"keyword monitor {m}, disable" for m in targets))
+    time.sleep(0.6)
+    hypr_batch(" ; ".join(f"keyword monitor {monitor_rule(m, c)}" for m, c in id_cfg.items()))
+    notify("Reiniciado (modo limitado). " + INSTALL_HINT, urgency="normal")
+
+
+def same_state(info, cfg):
+    """¿El monitor ya está exactamente como pide cfg?"""
+    if not cfg.get("enabled", True):
+        return info["disabled"]
+    if info["disabled"]:
+        return False
+    res = str(cfg.get("res", "preferred"))
+    pos = str(cfg.get("pos", "auto"))
+    if res in ("preferred", "highres", "highrr") or "x" not in pos:
+        return False
+    if not res.endswith("Hz"):
+        res += "Hz"
+    try:
+        w_h, hz = res[:-2].split("@")
+        cur_wh, cur_hz = info["current_res"][:-2].split("@")
+        if w_h != cur_wh or abs(float(hz) - float(cur_hz)) > 0.5:
+            return False
+        if abs(float(cfg.get("scale", 1)) - float(info["current_scale"])) > 0.01:
+            return False
+    except ValueError:
+        return False
+    return (pos == info["current_pos"]
+            and int(cfg.get("transform") or 0) == int(info["transform"] or 0)
+            and (cfg.get("mirror") or None) == info["mirror_of"])
+
+
+def normalize_config(config_dict):
+    """Limpia configuraciones guardadas: 'mirror' con un ID ("0") se traduce a
+    nombre, y un monitor apagado no puede ser espejo de nada."""
+    current = get_monitors_data()
+    id_to_name = {str(v["id"]): k for k, v in current.items()}
+    out = {}
+    for mon, cfg in config_dict.items():
+        cfg = dict(cfg)
+        src = cfg.get("mirror")
+        if src is not None and str(src) in id_to_name:
+            cfg["mirror"] = id_to_name[str(src)]
+        if not cfg.get("enabled", True) or not cfg.get("mirror"):
+            cfg["mirror"] = None
+        out[mon] = cfg
+    return out
+
+
 def apply_config(config_dict):
     """
     Aplica la configuración en un solo `hyprctl --batch` y notifica.
@@ -115,6 +324,8 @@ def apply_config(config_dict):
     espejos y al final los que se apagan; así nunca se queda todo sin pantalla
     ni se intenta duplicar un monitor que aún no está configurado.
     """
+    config_dict = normalize_config(config_dict)
+
     def order(item):
         _, cfg = item
         if not cfg.get("enabled", True):
@@ -135,15 +346,53 @@ def apply_config(config_dict):
             notify(f"{src} ya es un espejo: no puede ser fuente de otro", urgency="critical")
             return
 
-    rules = [monitor_rule(mon, cfg) for mon, cfg in items]
-    batch = " ; ".join(f"keyword monitor {r}" for r in rules)
-    # hyprcompat traduce a `hyprctl eval` en Hyprland >= 0.57 (config Lua)
-    compat = os.path.expanduser("~/.config/hypr/scripts/hyprcompat")
-    cmd = [compat, "batch", batch] if os.path.exists(compat) else ["hyprctl", "--batch", batch]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    out = (result.stdout + result.stderr).strip()
-    if result.returncode != 0 or any(l.strip() not in ("", "ok") for l in out.splitlines()):
+    # Solo se tocan los monitores que cambian: re-aplicar la misma regla fuerza
+    # un modeset inútil que cancela el page-flip en curso.
+    current = get_monitors_data()
+    changed = [(m, c) for m, c in items if m not in current or not same_state(current[m], c)]
+    if not changed:
+        notify("La configuración ya está aplicada", urgency="low")
+        return
+    items = changed
+
+    # Los monitores de la GPU secundaria que cambian de modo (o se encienden)
+    # NO se cambian en vivo: se desconectan por software, se aplica su regla y
+    # se reconectan (ver software_replug). Apagar/encender con `disable` no
+    # sirve: aquamarine recrea el renderer con el tamaño anterior.
+    secondary = set(secondary_gpu_monitors(list(current)))
+    replug = [(m, c) for m, c in items
+              if m in secondary and needs_modeset(current.get(m), c)]
+    if replug and not all(can_replug(m) for m, _ in replug):
+        notify("El HDMI puede congelarse: falta permiso para reconectarlo "
+               "por software.\n" + INSTALL_HINT, urgency="critical")
+        replug = []
+    replug_names = {m for m, _ in replug}
+    live = [(m, c) for m, c in items if m not in replug_names]
+
+    result = None
+    cmd = None
+    if live:
+        rules = [monitor_rule(mon, cfg) for mon, cfg in live]
+        batch = " ; ".join(f"keyword monitor {r}" for r in rules)
+        # hyprcompat traduce a `hyprctl eval` en Hyprland >= 0.57 (config Lua)
+        cmd, result = hypr_batch(batch)
+    if replug:
+        if not software_replug([m for m, _ in replug], [monitor_rule(m, c) for m, c in replug]):
+            notify("⚠ " + ", ".join(replug_names) + " no volvió a conectarse", urgency="critical")
+    out = (result.stdout + result.stderr).strip() if result else ""
+    if result and (result.returncode != 0 or any(l.strip() not in ("", "ok") for l in out.splitlines())):
         notify(f"Hyprland respondió:\n{out}", urgency="critical")
+    elif cmd:
+        # Al salir de un espejo, Hyprland 0.57 a veces ignora la posición la
+        # primera vez: si no coincide se vuelve a aplicar.
+        time.sleep(0.5)
+        now = get_monitors_data()
+        wrong = [m for m, c in items
+                 if c.get("enabled", True) and not c.get("mirror")
+                 and "x" in str(c.get("pos", "")) and m in now
+                 and now[m]["current_pos"] != str(c["pos"])]
+        if wrong:
+            subprocess.run(cmd, capture_output=True, text=True)
 
     summary = []
     for mon, cfg in items:
@@ -444,6 +693,8 @@ def main():
         return
 
     options = ["Auto (Reset)", "Advanced Config", "Load Saved Config"]
+    if secondary_gpu_monitors(connected):
+        options.append("Reparar pantalla congelada")
     if len(connected) == 2:
         a, b = connected[0], connected[1]
         options[1:1] = ["Quick Dual: Right", "Quick Dual: Left",
@@ -516,9 +767,22 @@ def main():
     elif sel == "Load Saved Config":
         final_config = load_config_menu()
 
+    elif sel == "Reparar pantalla congelada":
+        repair_frozen()
+
     if final_config:
         apply_config(final_config)
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    if "--repair" in sys.argv[1:]:
+        repair_frozen()
+    elif "--startup" in sys.argv[1:]:
+        # Al iniciar Hyprland el HDMI arranca en su modo preferido (1024x768) y
+        # luego se le aplica el de la config en vivo -> se congela. Una
+        # reconexión por software lo deja arrancar ya con el modo correcto.
+        time.sleep(3)
+        repair_frozen(quiet=True)
+    else:
+        main()

@@ -14,5 +14,41 @@
             "scale": "1.0",
             "transform": 0
         }
+    },
+    "Casa": {
+        "eDP-1": {
+            "enabled": true,
+            "res": "1920x1080@144.00Hz",
+            "pos": "0x0",
+            "scale": "1",
+            "transform": 0,
+            "mirror": null
+        },
+        "HDMI-A-1": {
+            "enabled": true,
+            "res": "1600x900@60.00Hz",
+            "pos": "1920x0",
+            "scale": "1",
+            "transform": 0,
+            "mirror": null
+        }
+    },
+    "ok": {
+        "eDP-1": {
+            "enabled": true,
+            "res": "1920x1080@144.00Hz",
+            "pos": "0x0",
+            "scale": "1",
+            "transform": 0,
+            "mirror": null
+        },
+        "HDMI-A-1": {
+            "enabled": false,
+            "res": "1024x768@60.00Hz",
+            "pos": "0x0",
+            "scale": "1",
+            "transform": 0,
+            "mirror": null
+        }
     }
 }

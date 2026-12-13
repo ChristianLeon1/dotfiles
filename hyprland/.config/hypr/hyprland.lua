@@ -40,6 +40,16 @@ local function exec(cmd) return hl.dsp.exec_cmd(cmd) end
 -- Cargar primero la tarjeta del eDP-1 (card2) y luego la del HDMI (card1):
 -- hl.env("AQ_DRM_DEVICES", "/dev/dri/card2:/dev/dri/card1")
 
+-- El HDMI está en la GPU dedicada (card1) y se copia desde la integrada (card2).
+-- Con sincronización explícita entre GPUs, a veces un cambio de modo deja la
+-- imagen del HDMI congelada hasta reconectar el cable. Requiere reiniciar Hyprland.
+hl.env("AQ_MGPU_NO_EXPLICIT", "1")
+-- Al cambiar el modo del HDMI, la dGPU rechaza los buffers de la copia con
+-- modificador tiled ("Failed to submit a buffer with drmModeAddFB2WithModifiers")
+-- y la imagen se congela hasta reconectar el cable. Sin modificadores explícitos
+-- se usa drmModeAddFB2 normal. Requiere reiniciar Hyprland.
+hl.env("AQ_NO_MODIFIERS", "1")
+
 hl.monitor({ output = "eDP-1",    mode = "1920x1080@144", position = "0x0",  scale = "1" })
 hl.monitor({ output = "HDMI-A-1", mode = "1600x900@60",   position = "auto", scale = "1" })
 
@@ -54,6 +64,9 @@ hl.on("hyprland.start", function()
     hl.dispatch(exec("tuned-adm profile balanced"))
     hl.dispatch(exec(polkit_agent))
     hl.dispatch(exec("hypridle"))
+    -- El HDMI (dGPU) arranca en 1024x768 y el cambio en vivo a 1600x900 lo
+    -- congela: se reconecta por software para que arranque ya en su modo.
+    hl.dispatch(exec(monitor_mgr .. " --startup"))
 end)
 
 -- --- 5. ENTRADA ---------------------------------------------------------------
@@ -70,7 +83,7 @@ hl.config({
 
         touchpad = {
             natural_scroll   = false,
-            ["tap-to-click"] = true,
+            tap_to_click     = true,
         },
     },
 })
@@ -129,6 +142,16 @@ hl.config({
         disable_splash_rendering = true,
         -- "disable_hyprland_qtutils_check" se eliminó en 0.57
     },
+
+    -- El HDMI está en la dGPU y recibe una copia de lo que renderiza la iGPU.
+    -- El cursor por hardware en esa pantalla sale como un cuadro negro (el
+    -- buffer del cursor se importa entre GPUs) y además hace commits propios
+    -- del plano del cursor que chocan con el page-flip de la copia ("Cannot
+    -- commit when a page-flip is awaiting"), lo que congela el HDMI. Con
+    -- cursor por software el cursor va dentro del propio cuadro.
+    cursor = {
+        no_hardware_cursors = true,
+    },
 })
 
 hl.curve("overshot", { type = "bezier", points = { {0.05, 0.9}, {0.1, 1.1} } })
@@ -154,6 +177,8 @@ hl.bind(key(SUPER, "Return"),     exec(terminal))
 hl.bind(key(SUPER, "D"),          exec(menu_cmd))
 hl.bind(key(SUPER_SHIFT, "E"),    exec(powermenu_cmd))
 hl.bind(key(SUPER, "M"),          exec(monitor_mgr))
+-- Rescate sin menú: reinicia el HDMI si se queda congelado
+hl.bind(key(SUPER_SHIFT, "M"),    exec(monitor_mgr .. " --repair"))
 hl.bind(key(SUPER, "W"),          exec(wallpaper_app))
 hl.bind(key(SUPER .. " + ALT", "P"), exec(qtbar .. " msg pomodoro show"))
 

@@ -78,7 +78,11 @@ def monitor_lua(rule):
     name = f[0]
     if len(f) > 1 and f[1] in ("disable", "disabled"):
         return "hl.monitor({ output = %s, disabled = true })" % lua_str(name)
-    spec = {"output": lua_str(name)}
+    # En 0.57 hl.monitor() FUSIONA con la regla anterior del mismo monitor: si
+    # no se dan, disabled/mirror/transform se heredan (un espejo o un monitor
+    # apagado se quedaban así para siempre). Con la sintaxis antigua cada regla
+    # reemplazaba a la anterior, así que se ponen los valores por defecto.
+    spec = {"output": lua_str(name), "disabled": "false", "mirror": '""', "transform": "0"}
     for key, idx in (("mode", 1), ("position", 2), ("scale", 3)):
         if len(f) > idx and f[idx]:
             spec[key] = lua_str(f[idx])
