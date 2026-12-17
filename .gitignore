@@ -1,6 +1,61 @@
-# Compilación de qtbar y cachés
+# ============================================================
+#  Compilación y cachés
+# ============================================================
 qtshell/.config/qtshell/bar/build/
+build/
 __pycache__/
 *.pyc
+*.o
 *.bak
 *.bak-*
+*.orig
+*.swp
+*~
+
+# ============================================================
+#  SECRETOS — nunca al repo
+# ============================================================
+# Calendario de qtbar (Google OAuth): credenciales del cliente y token de la cuenta.
+# Viven en ~/.config/qtshell/google_client.json y ~/.local/share/qtshell/google_token.json
+google_client.json
+google_token.json
+client_secret*.json
+**/qtshell/google_*.json
+# Cachés con datos personales (eventos, avisos ya enviados)
+gcal.json
+gcal_notified.json
+
+# Tokens, credenciales y claves en general
+*token*.json
+*credentials*
+*secret*
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.gpg
+*.asc
+id_rsa*
+id_ecdsa*
+id_ed25519*
+*.ppk
+.netrc
+.git-credentials
+.npmrc
+.pypirc
+.authinfo*
+
+# Historiales y estado local (pueden contener comandos con contraseñas)
+.zsh_history
+.bash_history
+.*_history
+.lesshst
+.viminfo
+**/nvim/.netrwhist
+**/nvim/shada/
+
+# Perfiles de red con claves Wi-Fi
+*.nmconnection

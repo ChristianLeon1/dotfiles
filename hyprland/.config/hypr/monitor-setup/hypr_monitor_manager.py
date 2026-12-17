@@ -229,6 +229,46 @@ def software_replug(names, rules=None):
     return _wait_listed(names, present=True, timeout=6)
 
 
+# Suspensión
+# ----------
+# Crash 2026-12-15: al despertar, Hyprland volvía a hacer modeset del HDMI
+# (dGPU, que se apaga del todo al suspender) con los buffers de antes y moría
+# con SIGBUS en eglCreateSyncKHR. Solución: antes de dormir se "desenchufa" el
+# HDMI por software, para que no exista ningún output en la dGPU al suspender,
+# y al despertar se vuelve a enchufar (se crea desde cero, como con el cable).
+
+SLEEP_STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "hypr-unplugged-for-sleep")
+
+
+def unplug_for_sleep():
+    info = get_monitors_data()
+    targets = [m for m in secondary_gpu_monitors(list(info))
+               if not info[m]["disabled"] and can_replug(m)]
+    if not targets:
+        return
+    with open(SLEEP_STATE, "w") as f:
+        f.write("\n".join(targets))
+    for n in targets:
+        _write_status(n, "off")
+    _wait_listed(targets, present=False, timeout=4)
+
+
+def replug_after_sleep(delay=2.0):
+    try:
+        with open(SLEEP_STATE) as f:
+            targets = [l.strip() for l in f if l.strip()]
+    except FileNotFoundError:
+        return
+    time.sleep(delay)          # que la dGPU termine de despertar
+    for n in targets:
+        try:
+            _write_status(n, "detect")
+        except OSError:
+            pass
+    os.remove(SLEEP_STATE)
+    _wait_listed(targets, present=True, timeout=6)
+
+
 def needs_modeset(info, cfg):
     """¿Aplicar cfg obliga a cambiar el modo de vídeo (lo que congela el HDMI)?"""
     if not cfg.get("enabled", True):
@@ -778,10 +818,16 @@ if __name__ == "__main__":
     import sys
     if "--repair" in sys.argv[1:]:
         repair_frozen()
+    elif "--sleep" in sys.argv[1:]:
+        unplug_for_sleep()
+    elif "--wake" in sys.argv[1:]:
+        replug_after_sleep()
     elif "--startup" in sys.argv[1:]:
         # Al iniciar Hyprland el HDMI arranca en su modo preferido (1024x768) y
         # luego se le aplica el de la config en vivo -> se congela. Una
         # reconexión por software lo deja arrancar ya con el modo correcto.
+        # Si la sesión anterior murió dormida, el HDMI sigue forzado a "off".
+        replug_after_sleep(delay=0)
         time.sleep(3)
         repair_frozen(quiet=True)
     else:

@@ -20,10 +20,14 @@ class SysInfo : public QObject {
     Q_PROPERTY(double ramPerc READ ramPerc NOTIFY ramChanged)
     Q_PROPERTY(double ramUsedMiB READ ramUsedMiB NOTIFY ramChanged)
     Q_PROPERTY(double ramTotalMiB READ ramTotalMiB NOTIFY ramChanged)
+    // {availMiB, cachedMiB, buffersMiB, sharedMiB, swapUsedMiB, swapTotalMiB}
+    Q_PROPERTY(QVariantMap ramInfo READ ramInfo NOTIFY ramChanged)
 
     Q_PROPERTY(QString diskPerc READ diskPerc NOTIFY diskChanged)
     Q_PROPERTY(QString diskUsed READ diskUsed NOTIFY diskChanged)
     Q_PROPERTY(QString diskTotal READ diskTotal NOTIFY diskChanged)
+    // {perc (0..100), avail, device, fsType, mount}
+    Q_PROPERTY(QVariantMap diskInfo READ diskInfo NOTIFY diskChanged)
 
     Q_PROPERTY(bool hasBattery READ hasBattery NOTIFY batteryChanged)
     Q_PROPERTY(int batCapacity READ batCapacity NOTIFY batteryChanged)
@@ -62,9 +66,11 @@ public:
     double ramPerc() const { return m_ramPerc; }
     double ramUsedMiB() const { return m_ramUsed; }
     double ramTotalMiB() const { return m_ramTotal; }
+    QVariantMap ramInfo() const { return m_ramInfo; }
     QString diskPerc() const { return m_diskPerc; }
     QString diskUsed() const { return m_diskUsed; }
     QString diskTotal() const { return m_diskTotal; }
+    QVariantMap diskInfo() const { return m_diskInfo; }
     bool hasBattery() const { return !m_batPath.isEmpty(); }
     int batCapacity() const { return m_batCapacity; }
     QString batStatus() const { return m_batStatus; }
@@ -88,6 +94,7 @@ public:
     Q_INVOKABLE void refreshNetwork();
     Q_INVOKABLE void refreshBluetooth();
     Q_INVOKABLE void refreshGamepads();
+    Q_INVOKABLE void refreshDisk() { readDisk(); }
 
 signals:
     void cpuChanged();
@@ -122,6 +129,7 @@ private:
 
     double m_ramPerc = 0, m_ramUsed = 0, m_ramTotal = 0;
     QString m_diskPerc = "0%", m_diskUsed = "0G", m_diskTotal = "0G";
+    QVariantMap m_ramInfo, m_diskInfo;
 
     QString m_batPath;
     int m_batCapacity = 0;

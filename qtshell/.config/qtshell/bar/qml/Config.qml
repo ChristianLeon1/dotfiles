@@ -55,6 +55,15 @@ QtObject {
     readonly property int pomodoroSessions: 3     // sesiones antes del descanso largo
     readonly property string pomodoroSound: "paplay /usr/share/sounds/freedesktop/stereo/complete.oga"
 
+    // --- Calendario (clic derecho en el reloj) ------------------------
+    // Credenciales OAuth: ~/.config/qtshell/google_client.json (ver README)
+    readonly property int calendarWidth: 780
+    readonly property int calendarHeight: 480
+    readonly property int calendarSyncMinutes: 5    // cada cuánto se sincroniza con Google
+    readonly property int calendarDefaultReminder: 10 // aviso de los eventos nuevos (min antes, -1 = el del calendario)
+    readonly property int calendarTaskHour: 9       // hora del aviso de los recordatorios (Google Tasks)
+    readonly property string calendarSound: "paplay /usr/share/sounds/freedesktop/stereo/message-new-instant.oga"
+
     // --- Sidebar ------------------------------------------------------
     // Va en la pantalla secundaria si hay 2+, si no en la principal.
     readonly property bool sidebarEnabled: true
@@ -72,5 +81,9 @@ QtObject {
         Pomodoro.longBreakTime = pomodoroLongBreak * 60
         Pomodoro.sessionsTarget = pomodoroSessions
         Pomodoro.soundCmd = pomodoroSound
+        GCal.syncMinutes = calendarSyncMinutes
+        GCal.defaultReminder = calendarDefaultReminder
+        GCal.taskHour = calendarTaskHour
+        GCal.soundCmd = calendarSound
     }
 }

@@ -4,7 +4,9 @@ vim.g.mapleader = " "
 vim.g.loaded_python3_provider = nil 
 
 -- 2. Forzar la ruta de Python (Fedora)
-vim.g.python3_host_prog = '/usr/bin/python3'-- bootstrap lazy and all plugins
+vim.g.python3_host_prog = '/usr/bin/python3'
+
+-- bootstrap lazy and all plugins
 vim.g.loaded_remote_plugins = nil
 vim.g.loaded_rplugin_vim = nil
 

@@ -11,7 +11,7 @@ local options = {
   -- Recomendado: Activar formato al guardar para Python
   format_on_save = {
     timeout_ms = 500,
-    lsp_fallback = true,
+    lsp_format = "fallback",
   },
 }
 

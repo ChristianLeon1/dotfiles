@@ -144,19 +144,27 @@ void SysInfo::readRam()
     QFile f("/proc/meminfo");
     if (!f.open(QIODevice::ReadOnly))
         return;
-    double total = 0, avail = 0;
     // /proc informa tamaño 0: leemos todo de una vez (atEnd() no sirve aquí)
+    QHash<QByteArray, double> kb;
     for (const QByteArray &l : f.readAll().split('\n')) {
-        if (l.startsWith("MemTotal:"))
-            total = l.simplified().split(' ').value(1).toDouble();
-        else if (l.startsWith("MemAvailable:"))
-            avail = l.simplified().split(' ').value(1).toDouble();
+        const int colon = l.indexOf(':');
+        if (colon > 0)
+            kb.insert(l.left(colon), l.mid(colon + 1).simplified().split(' ').value(0).toDouble());
     }
+    const double total = kb.value("MemTotal"), avail = kb.value("MemAvailable");
     if (total <= 0)
         return;
     m_ramTotal = total / 1024;
     m_ramUsed = (total - avail) / 1024;
     m_ramPerc = std::round((total - avail) / total * 1000) / 10;
+    m_ramInfo = {
+        {"availMiB", avail / 1024},
+        {"cachedMiB", (kb.value("Cached") + kb.value("SReclaimable")) / 1024},
+        {"buffersMiB", kb.value("Buffers") / 1024},
+        {"sharedMiB", kb.value("Shmem") / 1024},
+        {"swapTotalMiB", kb.value("SwapTotal") / 1024},
+        {"swapUsedMiB", (kb.value("SwapTotal") - kb.value("SwapFree")) / 1024},
+    };
     emit ramChanged();
 }
 
@@ -172,6 +180,13 @@ void SysInfo::readDisk()
     m_diskPerc = QString::number(int(std::ceil(used * 100 / (used + avail)))) + "%";
     m_diskUsed = humanSize(used);
     m_diskTotal = humanSize(total);
+    m_diskInfo = {
+        {"perc", used * 100 / (used + avail)},
+        {"avail", humanSize(avail)},
+        {"device", QString::fromUtf8(s.device())},
+        {"fsType", QString::fromUtf8(s.fileSystemType())},
+        {"mount", s.rootPath()},
+    };
     emit diskChanged();
 }
 

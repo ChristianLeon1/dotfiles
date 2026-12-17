@@ -1,10 +1,12 @@
 import QtQuick
+import QtQuick.Layouts
 import QtBar
 
 Island {
     id: clock
     property date now: new Date()
     signal clicked()
+    signal rightClicked()       // abre el calendario
     // Ancho sin la fecha desplegada: el panel del pomodoro se alinea con esto
     readonly property real collapsedWidth: timeText.implicitWidth + hPad * 2
     spacing: 0
@@ -27,8 +29,21 @@ Island {
             rightPadding: 10
             text: clock.now.toLocaleDateString(Qt.locale(), "ddd dd MMM yyyy")
         }
+        // Próximo evento de hoy (Google Calendar)
+        BarText {
+            visible: GCal.nextEvent.title !== undefined
+            rightPadding: 10
+            color: GCal.nextEvent.minutes !== undefined && GCal.nextEvent.minutes <= 15 ? Theme.color1 : Theme.color8
+            text: Icons.calendar + " " + (GCal.nextEvent.now ? "ahora" : GCal.nextEvent.time) + "  "
+                  + (GCal.nextEvent.title || "")
+            elide: Text.ElideRight
+            Layout.maximumWidth: 260
+        }
     }
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-    TapHandler { onTapped: clock.clicked() }
+    TapHandler {
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onTapped: (point, button) => button === Qt.RightButton ? clock.rightClicked() : clock.clicked()
+    }
 }

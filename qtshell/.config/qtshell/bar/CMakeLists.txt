@@ -20,6 +20,7 @@ add_executable(qtbar
   src/media.cpp      src/media.h
   src/pomodoro.cpp   src/pomodoro.h
   src/theme.cpp      src/theme.h
+  src/gcal.cpp       src/gcal.h
   src/shell.h
 )
 

@@ -6,6 +6,11 @@ set -e
 R="$(cd "$(dirname "$0")" && pwd)"
 C="$HOME/.config"
 EXCL=(--exclude='*.bak' --exclude='*.bak-*' --exclude='__pycache__')
+# Secretos: nunca se copian al repo (credenciales OAuth de Google, tokens, claves…).
+# El .gitignore los bloquea también, por si llegaran a copiarse a mano.
+EXCL+=(--exclude='google_client.json' --exclude='google_token.json' --exclude='client_secret*.json'
+       --exclude='*token*.json' --exclude='*credentials*' --exclude='*secret*' --exclude='.env' --exclude='.env.*'
+       --exclude='*.pem' --exclude='*.key' --exclude='*.p12' --exclude='id_rsa*' --exclude='id_ed25519*')
 
 # Hyprland (+ monitor-setup, scripts, hypridle, hyprlock)
 rsync -a --delete "${EXCL[@]}" --exclude='scripts/rofi/colors.rasi' --exclude='scripts/rofi/colors.rasi.orig' \

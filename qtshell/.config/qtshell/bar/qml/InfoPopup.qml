@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import QtBar
 
 // Tarjeta que aparece DEBAJO de un icono de la isla derecha al pasar el ratón:
-// red (wifi/ethernet), bluetooth o mandos. BarManager la coloca centrada bajo
+// red (wifi/ethernet), bluetooth, mandos, RAM o disco. BarManager la coloca centrada bajo
 // el icono y la oculta poco después de que el ratón salga del icono y de ella.
 Window {
     id: popup
@@ -21,6 +21,8 @@ Window {
         if (bps >= 1024) return (bps / 1024).toFixed(0) + " KB/s"
         return Math.round(bps) + " B/s"
     }
+    function gib(mib) { return (mib / 1024).toFixed(2) + " GiB" }
+    function levelColor(p) { return p >= 90 ? Config.urgentColor : p >= 75 ? Theme.color3 : Theme.color2 }
     function quality(s) {
         return s >= 75 ? "Excelente" : s >= 50 ? "Buena" : s >= 25 ? "Regular" : "Débil"
     }
@@ -103,7 +105,9 @@ Window {
             width: parent.width - 32
             sourceComponent: popup.kind === "wifi" ? netCard
                            : popup.kind === "bluetooth" ? btCard
-                           : popup.kind === "gamepad" ? padCard : null
+                           : popup.kind === "gamepad" ? padCard
+                           : popup.kind === "ram" ? ramCard
+                           : popup.kind === "disk" ? diskCard : null
         }
     }
 
@@ -306,6 +310,82 @@ Window {
                     }
                 }
             }
+        }
+    }
+
+    // ------------------------------------------------------------ RAM
+    Component {
+        id: ramCard
+        ColumnLayout {
+            readonly property var r: Sys.ramInfo
+            readonly property real swapPerc: r.swapTotalMiB > 0 ? r.swapUsedMiB * 100 / r.swapTotalMiB : 0
+            spacing: 8
+
+            Header {
+                icon: Icons.ram
+                title: "Memoria"
+                subtitle: gib(Sys.ramUsedMiB) + " de " + gib(Sys.ramTotalMiB) + " en uso"
+                iconColor: levelColor(Sys.ramPerc)
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "RAM" }
+                    Value { text: Sys.ramPerc.toFixed(1) + "%"; font.features: { "tnum": 1 } }
+                }
+                Meter { value: Sys.ramPerc; fill: levelColor(Sys.ramPerc) }
+            }
+            ColumnLayout {
+                visible: (r.swapTotalMiB || 0) > 0
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "Swap" }
+                    Value { text: gib(r.swapUsedMiB || 0) + " / " + gib(r.swapTotalMiB || 0); font.features: { "tnum": 1 } }
+                }
+                Meter { value: swapPerc; fill: levelColor(swapPerc) }
+            }
+            Divider {}
+            InfoRow { label: "Disponible"; value: r.availMiB !== undefined ? gib(r.availMiB) : "" }
+            InfoRow { label: "En caché"; value: r.cachedMiB !== undefined ? gib(r.cachedMiB) : "" }
+            InfoRow { label: "Búferes"; value: r.buffersMiB !== undefined ? gib(r.buffersMiB) : "" }
+            InfoRow { label: "Compartida"; value: r.sharedMiB !== undefined ? gib(r.sharedMiB) : "" }
+        }
+    }
+
+    // ------------------------------------------------------------ disco
+    Component {
+        id: diskCard
+        ColumnLayout {
+            readonly property var d: Sys.diskInfo
+            readonly property real perc: d.perc || 0
+            spacing: 8
+
+            Header {
+                icon: Icons.disk
+                title: "Disco"
+                subtitle: (d.mount || "/") + " · " + Sys.diskUsed + " de " + Sys.diskTotal + " en uso"
+                iconColor: levelColor(perc)
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "Uso" }
+                    Value { text: Sys.diskPerc; font.features: { "tnum": 1 } }
+                }
+                Meter { value: perc; fill: levelColor(perc) }
+            }
+            Divider {}
+            InfoRow { label: "Libre"; value: d.avail || "" }
+            InfoRow { label: "Usado"; value: Sys.diskUsed }
+            InfoRow { label: "Total"; value: Sys.diskTotal }
+            InfoRow { label: "Sistema de archivos"; value: d.fsType || "" }
+            InfoRow { label: "Dispositivo"; value: d.device || "" }
         }
     }
 }

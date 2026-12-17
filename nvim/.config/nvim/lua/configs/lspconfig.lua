@@ -1,16 +1,9 @@
-local nvlsp = require "nvchad.configs.lspconfig"
-
 -- Carga la configuración por defecto de NvChad
-nvlsp.defaults()
+-- (capabilities, on_init y mapeos LSP vía LspAttach ya se aplican globalmente)
+require("nvchad.configs.lspconfig").defaults()
 
 -- Lista de servidores (incluyendo texlab para LaTeX)
 local servers = { "html", "cssls", "texlab", "pyright" }
+vim.lsp.enable(servers)
 
-for _, server in ipairs(servers) do
-  vim.lsp.config(server, {
-    on_attach = nvlsp.on_attach,
-    on_init = nvlsp.on_init,
-    capabilities = nvlsp.capabilities,
-  })
-  vim.lsp.enable(server)
-end
+-- read :h vim.lsp.config for changing options of lsp servers

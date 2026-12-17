@@ -20,6 +20,8 @@ En `hyprland.conf`:
     layerrule = ignorezero, qtbar-sidebar
     layerrule = blur, qtbar-pomodoro
     layerrule = ignorezero, qtbar-pomodoro
+    layerrule = blur, qtbar-calendar
+    layerrule = ignorezero, qtbar-calendar
     # opcional, blur detrás de las islas:  layerrule = blur, qtbar / ignorezero, qtbar
 
 Reiniciar: `~/.config/qtshell/bar/start.sh &`  (o `pkill -x qtbar; ~/.config/qtshell/bar/build/qtbar &`)
@@ -34,6 +36,10 @@ Reiniciar: `~/.config/qtshell/bar/start.sh &`  (o `pkill -x qtbar; ~/.config/qts
     qtbar msg pomodoro history  # resumen en texto (hoy, racha, total)
     qtbar msg pomodoro status
     qtbar msg sidebar toggle
+    qtbar msg calendar toggle   # abrir / cerrar el calendario
+    qtbar msg calendar sync     # sincronizar ya con Google
+    qtbar msg calendar today    # agenda de hoy en texto
+    qtbar msg calendar link     # vincular la cuenta de Google
 
 Ya configurado: `SUPER+ALT+P` → `qtbar msg pomodoro show`
 
@@ -50,6 +56,45 @@ Rueda del ratón sobre el tiempo: ±1 minuto. Clic central: play/pausa.
 - Registro: `~/.local/share/qtshell/pomodoro_history.jsonl`, una línea JSON por sesión
   de trabajo: `start`, `end`, `seconds`, `minutes`, `completed` (false = saltada o
   reiniciada; solo se guardan si duraron ≥ 1 min), `planned`.
+
+## Calendario (Google Calendar)
+
+**Clic derecho en el reloj** abre el calendario, centrado bajo la barra (Esc o ✕ lo cierra):
+
+- **Mes** con un punto de color por evento (color del evento o del calendario) y un
+  punto hueco si ese día hay recordatorios. ‹ › cambia de mes, 󰃶 vuelve a hoy.
+- **Agenda del día** elegido: eventos de todos tus calendarios visibles y los
+  *recordatorios* (Google Tasks con fecha; las vencidas aparecen en hoy, en rojo).
+  Al pasar el ratón: 󰏌 abrir en Google, 󰆴 borrar (pide confirmación). Clic en el
+  círculo de un recordatorio = completarlo. Doble clic en un día = nuevo evento.
+- **+ Evento** / **+ Recordatorio**: título, fecha, hora de inicio/fin (o todo el
+  día), lugar, notas, aviso (clic para cambiarlo) y calendario. Enter guarda.
+- **Notificaciones**: cada aviso emergente de los eventos (los que pones en Google
+  Calendar, o los predeterminados del calendario) llega como notificación con sonido;
+  clic en ella abre el evento. Los recordatorios avisan a `Config.calendarTaskHour`
+  del día en que vencen. Si la barra arranca tarde (o tras suspender) los avisos
+  pendientes salen igualmente.
+- Al pasar el ratón por el reloj se ve el **próximo evento de hoy**.
+- Se sincroniza cada `Config.calendarSyncMinutes` y al abrir el panel; sin red se
+  muestra la última copia (`~/.cache/qtbar/gcal.json`).
+
+### Vincular con Google (una sola vez)
+
+Google exige que cada app de escritorio tenga su propio *cliente OAuth*:
+
+1. Entra en <https://console.cloud.google.com/>, crea un proyecto (p. ej. «qtbar»).
+2. **APIs y servicios → Biblioteca**: habilita **Google Calendar API** y **Google Tasks API**.
+3. **Pantalla de consentimiento de OAuth** (*Google Auth Platform*): tipo **Externo**,
+   pon nombre y tu correo, y en **Usuarios de prueba / Público** añade tu cuenta de Gmail.
+   Después pulsa **Publicar app** (*En producción*): si se queda «En pruebas», Google
+   caduca el acceso cada 7 días. No hace falta verificarla para uso personal; al
+   vincular verás el aviso «Google no ha verificado esta app» → *Avanzado → Ir a qtbar*.
+4. **Credenciales → Crear credenciales → ID de cliente de OAuth**, tipo **App de escritorio**.
+   Descarga el JSON y guárdalo como `~/.config/qtshell/google_client.json`.
+5. Clic derecho en el reloj → **Vincular con Google** → acepta en el navegador. Listo.
+
+El token se guarda en `~/.local/share/qtshell/google_token.json` (permisos 600).
+«Desvincular» (abajo a la izquierda del panel) lo revoca y borra la caché.
 
 ## Isla derecha
 
@@ -82,6 +127,8 @@ ellos; entre módulos, `Config.sideSpacing`. Al pasar el ratón por:
 | `qml/PomodoroIsland.qml` | Isla del pomodoro junto al reloj (compacta / controles desplegados) |
 | `qml/PomodoroPanel.qml` | Panel del registro de sesiones |
 | `src/pomodoro.cpp` | Lógica del pomodoro, registro de sesiones, notificaciones (D-Bus) y sonido |
+| `qml/CalendarPanel.qml` | Panel del calendario (mes, agenda del día, formulario) |
+| `src/gcal.cpp` | Google Calendar/Tasks: OAuth (PKCE + 127.0.0.1), sincronización, caché y notificaciones |
 | `src/barmanager.cpp` | Barra por monitor, sidebar (secundaria si hay 2+) y panel; se recrean al conectar/desconectar |
 
 Los QML se leen desde disco: para cambios de estilo basta con reiniciar qtbar, no hace falta recompilar.

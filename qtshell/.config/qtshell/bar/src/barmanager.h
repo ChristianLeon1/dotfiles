@@ -47,6 +47,7 @@ signals:
 
 private slots:
     void onPanelWanted();
+    void onCalendarWanted();
     void placePopup();
 
 private:
@@ -59,6 +60,7 @@ private:
     void forget(QScreen *screen);
     void placePanel();
     void syncPopup();
+    void syncCalendar();
     QScreen *screenByName(const QString &name) const;
 
     QQmlEngine *m_engine;
@@ -73,6 +75,9 @@ private:
     QScreen *m_sidebarOn = nullptr;
     QTimer m_syncTimer;
     int m_panelX = -1;
+    QQmlComponent *m_calendarComponent = nullptr;
+    QPointer<QQuickWindow> m_calendar;
+    QScreen *m_calendarOn = nullptr;
     QQmlComponent *m_popupComponent = nullptr;
     QPointer<QQuickWindow> m_popupWin;
     QScreen *m_popupOn = nullptr;

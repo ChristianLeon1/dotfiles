@@ -277,6 +277,7 @@ end
 blurLayer("qtbar-sidebar")
 blurLayer("qtbar-pomodoro")
 blurLayer("qtbar-popup")
+blurLayer("qtbar-calendar")
 blurLayer("rofi")
 blurLayer("dunst", 0.2)
 

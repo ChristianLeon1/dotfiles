@@ -31,6 +31,7 @@ return {
   -- 3. Resaltado de Sintaxis (Treesitter)
   {
     "nvim-treesitter/nvim-treesitter",
+    branch = "main", -- NvChad v2.5 migró a la rama main de nvim-treesitter
     opts = {
       ensure_installed = {
         "vim",
@@ -40,10 +41,13 @@ return {
         "css",
         "latex",
         "bibtex", -- <-- Agregamos latex y bibtex
+        "luadoc",
+        "printf",
+        "python",
       },
-      highlight = {
-        enable = true,
-      },
+      -- nvim-treesitter (rama main) ya no usa módulos highlight/indent:
+      -- NvChad activa el resaltado con vim.treesitter.start() en cada FileType.
+      -- Para instalar/actualizar estos parsers: :TSInstallAll
     },
   },
 
@@ -168,13 +172,6 @@ return {
         max_height = nil,
         max_height_window_percentage = 50,
       }
-    end,
-  },
-
-  {
-    "goolord/alpha-nvim",
-    config = function()
-      require("alpha").setup(require("alpha.themes.dashboard").config)
     end,
   },
 

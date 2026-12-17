@@ -1,4 +1,5 @@
 #include "barmanager.h"
+#include "gcal.h"
 #include "hyprland.h"
 #include "media.h"
 #include "pomodoro.h"
@@ -76,6 +77,7 @@ int main(int argc, char *argv[])
     auto *theme = new Theme(&app);
     auto *shell = new Shell(&app);
     auto *pomodoro = new Pomodoro(&app);
+    auto *gcal = new GCal(&app);
     auto *bars = new BarManager(&engine, qmlDir, &app);
 
     qmlRegisterSingletonInstance("QtBar", 1, 0, "Hypr", hypr);
@@ -85,6 +87,7 @@ int main(int argc, char *argv[])
     qmlRegisterSingletonInstance("QtBar", 1, 0, "Shell", shell);
     qmlRegisterSingletonInstance("QtBar", 1, 0, "Bars", bars);
     qmlRegisterSingletonInstance("QtBar", 1, 0, "Pomodoro", pomodoro);
+    qmlRegisterSingletonInstance("QtBar", 1, 0, "GCal", gcal);
     qmlRegisterSingletonType(QUrl::fromLocalFile(qmlDir + "/Config.qml"), "QtBar", 1, 0, "Config");
     qmlRegisterSingletonType(QUrl::fromLocalFile(qmlDir + "/Icons.qml"), "QtBar", 1, 0, "Icons");
 
@@ -111,8 +114,13 @@ int main(int argc, char *argv[])
             else if (what == "pomodoro" && arg == "status")
                 reply = pomodoro->state() + " " + pomodoro->mode() + " " + pomodoro->display() + "\n";
             else if (what == "sidebar" && arg == "toggle") bars->toggleSidebar();
+            else if (what == "calendar" && arg == "toggle") gcal->toggle();
+            else if (what == "calendar" && arg == "sync") gcal->sync();
+            else if (what == "calendar" && arg == "link") gcal->link();
+            else if (what == "calendar" && arg == "today") reply = gcal->todaySummary() + "\n";
             else
-                reply = "comandos: pomodoro toggle|reset|skip|show|log|history|status, sidebar toggle\n";
+                reply = "comandos: pomodoro toggle|reset|skip|show|log|history|status, sidebar toggle,"
+                        " calendar toggle|sync|link|today\n";
             c->write(reply.toUtf8());
             c->flush();
             c->disconnectFromServer();

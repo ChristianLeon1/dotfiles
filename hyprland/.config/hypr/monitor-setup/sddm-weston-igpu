@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compositor del greeter de SDDM fijado a la iGPU (eDP-1).
+# Sin esto weston coge la dGPU (HDMI) si la iGPU sigue ocupada por plymouth
+# o por la sesión de Hyprland que se está cerrando.
+IGPU=/dev/dri/by-path/pci-0000:08:00.0-card
+
+i=0
+while [ $i -lt 100 ]; do                       # máx. ~10 s
+    if [ -e "$IGPU" ] && ! pgrep -x plymouthd >/dev/null && ! pgrep -x Hyprland >/dev/null; then
+        break
+    fi
+    sleep 0.1; i=$((i + 1))
+done
+sleep 0.3                                      # margen para que se libere el DRM master
+
+if [ -e "$IGPU" ]; then
+    exec weston --shell=kiosk --drm-device="$(basename "$(readlink -f "$IGPU")")" "$@"
+fi
+exec weston --shell=kiosk "$@"                 # respaldo: comportamiento por defecto

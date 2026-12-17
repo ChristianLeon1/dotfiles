@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import QtBar
 
 // Isla derecha: red, bluetooth, mando, CPU, RAM, disco, batería y energía.
-// Red, bluetooth y mando muestran una tarjeta con detalles al pasar el ratón.
+// Red, bluetooth, mando, RAM y disco muestran una tarjeta con detalles al pasar el ratón.
 Island {
     id: side
     spacing: Config.sideSpacing
@@ -95,31 +95,22 @@ Island {
         NumText { text: Sys.cpuTemp + "°C"; sample: "00°C" }
     }
 
-    // ---------------------------------------------------------- RAM
+    // ---------------------------------------------------------- RAM (tarjeta al pasar el ratón)
     Module {
         id: ram
         spacing: Config.iconTextGap
-        SideText { text: Icons.ram }
+        onHoveredChanged: side.hoverCard(ram, "ram")
+        SideText { text: Icons.ram; color: Bars.popup === "ram" ? Theme.color1 : Theme.foreground }
         NumText { text: Sys.ramPerc.toFixed(1) + "%" }
-        Revealer {
-            reveal: ram.hovered
-            SideText {
-                leftPadding: 4
-                text: (Sys.ramUsedMiB / 1024).toFixed(2) + "/" + (Sys.ramTotalMiB / 1024).toFixed(2) + " GiB"
-            }
-        }
     }
 
-    // ---------------------------------------------------------- Disco
+    // ---------------------------------------------------------- Disco (tarjeta al pasar el ratón)
     Module {
         id: disk
         spacing: Config.iconTextGap
-        SideText { text: Icons.disk }
+        onHoveredChanged: { side.hoverCard(disk, "disk"); if (hovered) Sys.refreshDisk() }
+        SideText { text: Icons.disk; color: Bars.popup === "disk" ? Theme.color1 : Theme.foreground }
         SideText { text: Sys.diskPerc }
-        Revealer {
-            reveal: disk.hovered
-            SideText { leftPadding: 4; text: "/: " + Sys.diskUsed + "/" + Sys.diskTotal }
-        }
     }
 
     // ---------------------------------------------------------- Batería

@@ -41,6 +41,7 @@ Window {
                 id: clock
                 anchors.horizontalCenter: parent.horizontalCenter
                 onClicked: Pomodoro.toggleExpanded()
+                onRightClicked: GCal.toggle()
             }
             // Controles del pomodoro: se despliegan en la barra, a la izquierda del reloj
             PomodoroIsland {

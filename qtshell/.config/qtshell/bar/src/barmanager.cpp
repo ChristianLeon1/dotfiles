@@ -53,6 +53,7 @@ void BarManager::start()
     m_sidebarComponent = load("Sidebar.qml");
     m_panelComponent = load("PomodoroPanel.qml");
     m_popupComponent = load("InfoPopup.qml");
+    m_calendarComponent = load("CalendarPanel.qml");
     sync();
 }
 
@@ -112,6 +113,7 @@ void BarManager::sync()
     syncSidebar();
     syncPanel();
     syncPopup();
+    syncCalendar();
 }
 
 QQuickWindow *BarManager::create(QQmlComponent *c, QScreen *screen)
@@ -245,6 +247,10 @@ void BarManager::forget(QScreen *screen)
         delete m_panel.data();
         m_panelOn = nullptr;
     }
+    if (m_calendarOn == screen) {
+        delete m_calendar.data();
+        m_calendarOn = nullptr;
+    }
     if (m_popupOn == screen) {
         delete m_popupWin.data();
         m_popupOn = nullptr;
@@ -316,4 +322,41 @@ void BarManager::holdPopup(bool hold)
         m_popupHide.stop();
     else
         m_popupHide.start();
+}
+
+// ------------------------------------------------------------ calendario
+// Panel del calendario (clic derecho en el reloj): centrado bajo la barra principal.
+// Pide el teclado "a demanda" para poder escribir en el formulario de eventos.
+void BarManager::syncCalendar()
+{
+    QScreen *target = screenByName(primaryScreen());
+    if (m_calendar && m_calendarOn == target)
+        return;
+    delete m_calendar.data();
+    m_calendarOn = target;
+    if (!target)
+        return;
+    QQuickWindow *win = create(m_calendarComponent, target);
+    if (!win)
+        return;
+    auto *layer = LSW::get(win);
+    layer->setScope(QStringLiteral("qtbar-calendar"));
+    layer->setLayer(LSW::LayerOverlay);
+    layer->setAnchors(LSW::Anchors(LSW::AnchorTop)); // solo arriba = centrado en horizontal
+    layer->setMargins(QMargins(0, win->property("gapTop").toInt(), 0, 0));
+    layer->setExclusiveZone(0);
+    layer->setKeyboardInteractivity(LSW::KeyboardInteractivityOnDemand);
+    m_calendar = win;
+    connect(win, SIGNAL(wantedChanged()), this, SLOT(onCalendarWanted()));
+    onCalendarWanted();
+}
+
+void BarManager::onCalendarWanted()
+{
+    if (!m_calendar)
+        return;
+    const bool want = m_calendar->property("wanted").toBool();
+    m_calendar->setVisible(want);
+    if (want)
+        m_calendar->requestActivate();
 }
