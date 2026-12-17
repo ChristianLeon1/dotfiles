@@ -67,8 +67,18 @@ Rueda del ratón sobre el tiempo: ±1 minuto. Clic central: play/pausa.
   *recordatorios* (Google Tasks con fecha; las vencidas aparecen en hoy, en rojo).
   Al pasar el ratón: 󰏌 abrir en Google, 󰆴 borrar (pide confirmación). Clic en el
   círculo de un recordatorio = completarlo. Doble clic en un día = nuevo evento.
-- **+ Evento** / **+ Recordatorio**: título, fecha, hora de inicio/fin (o todo el
-  día), lugar, notas, aviso (clic para cambiarlo) y calendario. Enter guarda.
+- **+ Evento** / **+ Recordatorio** (o `qtbar msg calendar new [event|task|birthday]`):
+  pestañas **Evento · Recordatorio · Cumpleaños**, como en la app de Google Calendar.
+  - Evento: calendario, todo el día, fecha/hora de inicio y fin (clic en la fecha y luego
+    en un día del mes; rueda = ±1 día / ±15 min), zona horaria, repetición (diaria,
+    semanal, mensual por día o «el tercer jueves», anual, laborables o personalizada con
+    intervalo, días y fin), personas (Google les manda la invitación) con **Ver agendas**,
+    Google Meet, ubicación, hasta 5 notificaciones (al empezar, 5/10/15/30 min, 1–2 h,
+    1 día, 1 semana o personalizada), color, descripción, adjuntos de Google Drive
+    (enlace), Ocupado/Disponible y visibilidad.
+  - Recordatorio (Google Tasks): título, fecha, lista y detalles.
+  - Cumpleaños: se repite cada año, con avisos y color.
+  Enter guarda (el formulario solo se cierra si Google lo acepta), Esc cancela.
 - **Notificaciones**: cada aviso emergente de los eventos (los que pones en Google
   Calendar, o los predeterminados del calendario) llega como notificación con sonido;
   clic en ella abre el evento. Los recordatorios avisan a `Config.calendarTaskHour`

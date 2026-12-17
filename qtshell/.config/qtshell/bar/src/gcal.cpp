@@ -16,6 +16,7 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -431,6 +432,7 @@ void GCal::sync()
     m_resync = false;
     const int gen = ++m_gen;
     window(&m_newFrom, &m_newTo);
+    setError({}); // si algo falla en esta vuelta, se vuelve a mostrar
     emit stateChanged();
 
     api("GET", QUrl(QString(kCalApi) + "/users/me/calendarList?maxResults=250"), {},
@@ -445,6 +447,7 @@ void GCal::sync()
             m_newCals.clear();
             m_newEvents.clear();
             m_newTasks.clear();
+            m_newLists.clear();
             for (const auto &v : json["items"].toArray()) {
                 const QJsonObject o = v.toObject();
                 if (o["hidden"].toBool() || (o.contains("selected") && !o["selected"].toBool()))
@@ -478,6 +481,7 @@ GCal::Event GCal::parseEvent(const QJsonObject &o, const Calendar &cal) const
     e.location = o["location"].toString();
     e.description = o["description"].toString();
     e.link = o["htmlLink"].toString();
+    e.meet = o["hangoutLink"].toString();
     e.color = eventColor(o["colorId"].toString());
     if (e.color.isEmpty())
         e.color = cal.color;
@@ -511,8 +515,9 @@ void GCal::fetchEvents(int gen, const Calendar &cal, const QString &pageToken)
     q.addQueryItem("singleEvents", "true");
     q.addQueryItem("orderBy", "startTime");
     q.addQueryItem("maxResults", "2500");
-    q.addQueryItem("timeMin", enc(m_newFrom.startOfDay().toString(Qt::ISODate)));
-    q.addQueryItem("timeMax", enc(m_newTo.startOfDay().toString(Qt::ISODate)));
+    // RFC 3339 con zona obligatoria: sin ella Google responde 400 Bad Request
+    q.addQueryItem("timeMin", enc(m_newFrom.startOfDay().toUTC().toString(Qt::ISODate)));
+    q.addQueryItem("timeMax", enc(m_newTo.startOfDay().toUTC().toString(Qt::ISODate)));
     if (!pageToken.isEmpty())
         q.addQueryItem("pageToken", enc(pageToken));
     url.setQuery(q.query(QUrl::FullyEncoded), QUrl::StrictMode);
@@ -556,6 +561,7 @@ void GCal::fetchTasks(int gen)
             auto left = std::make_shared<int>(lists.size());
             for (const auto &l : lists) {
                 const QString listId = l.toObject()["id"].toString();
+                m_newLists << TaskList{listId, l.toObject()["title"].toString()};
                 QUrl url(QString(kTasksApi) + "/lists/" + enc(listId) + "/tasks");
                 QUrlQuery q;
                 q.addQueryItem("showCompleted", "false");
@@ -591,8 +597,27 @@ void GCal::finishPart(int gen)
     if (gen != m_gen || --m_pending > 0)
         return;
     m_cals = m_newCals;
-    m_events = m_newEvents;
+    // Mezclar: lo descargado sustituye a lo que había en [from, to); lo de fuera
+    // (meses visitados antes) se conserva para verlo al instante al volver,
+    // siempre que esté a menos de un año de hoy.
+    {
+        const QDateTime a = m_newFrom.startOfDay(), b = m_newTo.startOfDay();
+        const QDateTime keepFrom = QDate::currentDate().addYears(-1).startOfDay();
+        const QDateTime keepTo = QDate::currentDate().addYears(1).startOfDay();
+        QSet<QString> calIds;
+        for (const Calendar &c : std::as_const(m_cals))
+            calIds.insert(c.id);
+        QList<Event> merged = m_newEvents;
+        for (const Event &e : std::as_const(m_events)) {
+            const bool inWindow = e.start < b && e.end > a;
+            if (!inWindow && calIds.contains(e.calId) && e.end > keepFrom && e.start < keepTo)
+                merged << e;
+        }
+        m_events = merged;
+    }
     m_tasks = m_newTasks;
+    if (!m_newLists.isEmpty())
+        m_lists = m_newLists;
     m_from = m_newFrom;
     m_to = m_newTo;
     sortEvents();
@@ -621,8 +646,27 @@ QVariantList GCal::calendars() const
     QVariantList out;
     for (const Calendar &c : m_cals)
         if (c.role == "owner" || c.role == "writer")
-            out << QVariantMap{{"id", c.id}, {"name", c.name}, {"color", c.color}};
+        {
+            QVariantList defs;
+            for (int m : c.defaults)
+                defs << m;
+            out << QVariantMap{{"id", c.id}, {"name", c.name}, {"color", c.color}, {"primary", c.primary},
+                               {"defaults", defs}};
+        }
     return out;
+}
+
+QVariantList GCal::taskLists() const
+{
+    QVariantList out;
+    for (const TaskList &l : m_lists)
+        out << QVariantMap{{"id", l.id}, {"name", l.name}};
+    return out;
+}
+
+QString GCal::systemTimeZone()
+{
+    return QString::fromUtf8(QTimeZone::systemTimeZoneId());
 }
 
 QVariantList GCal::monthGrid(int year, int month) const
@@ -672,7 +716,7 @@ QVariantList GCal::dayItems(int year, int month, int day) const
         out << QVariantMap{{"kind", "event"}, {"id", e.id}, {"calendarId", e.calId}, {"calendar", cal},
                            {"title", e.title}, {"time", time}, {"location", e.location},
                            {"description", e.description.left(300)}, {"color", e.color}, {"link", e.link},
-                           {"canEdit", e.canEdit}, {"past", e.end <= now},
+                           {"canEdit", e.canEdit}, {"past", e.end <= now}, {"meet", e.meet},
                            {"now", e.start <= now && e.end > now && !e.allDay}};
     }
     const QDate today = QDate::currentDate();
@@ -724,69 +768,198 @@ QString GCal::todaySummary() const
 }
 
 // =================================================================== escritura
+void GCal::finishSave(bool ok)
+{
+    m_saving = false;
+    emit stateChanged();
+    if (ok) {
+        setError({});
+        emit saved();
+        sync();
+    } else {
+        emit saveFailed(m_error.isEmpty() ? QStringLiteral("No se pudo guardar") : m_error);
+    }
+}
+
 void GCal::addEvent(const QVariantMap &ev)
 {
+    auto fail = [this](const QString &msg) {
+        setError(msg);
+        emit saveFailed(msg);
+    };
+    const bool birthday = ev.value("type").toString() == "birthday";
     const QString title = ev["title"].toString().trimmed();
-    const QDate date = QDate::fromString(ev["date"].toString(), Qt::ISODate);
-    if (title.isEmpty() || !date.isValid()) {
-        setError("El evento necesita título y fecha");
-        return;
-    }
+    const QDate sd = QDate::fromString(ev["startDate"].toString(), Qt::ISODate);
+    QDate ed = QDate::fromString(ev["endDate"].toString(), Qt::ISODate);
+    if (title.isEmpty())
+        return fail("Falta el título");
+    if (!sd.isValid())
+        return fail("Fecha de inicio no válida");
+    if (!ed.isValid() || ed < sd || birthday)
+        ed = sd;
     QString calId = ev["calendarId"].toString();
     if (calId.isEmpty())
         calId = "primary";
+    QString tzId = ev["timeZone"].toString();
+    QTimeZone tz(tzId.toUtf8());
+    if (tzId.isEmpty() || !tz.isValid()) {
+        tz = QTimeZone::systemTimeZone();
+        tzId = systemTimeZone();
+    }
+
     QJsonObject body{{"summary", title}};
-    if (!ev["location"].toString().isEmpty())
-        body["location"] = ev["location"].toString();
-    if (!ev["description"].toString().isEmpty())
-        body["description"] = ev["description"].toString();
-    const QString tz = QString::fromUtf8(QTimeZone::systemTimeZoneId());
-    if (ev["allDay"].toBool()) {
-        body["start"] = QJsonObject{{"date", date.toString(Qt::ISODate)}};
-        body["end"] = QJsonObject{{"date", date.addDays(1).toString(Qt::ISODate)}};
+    const bool allDay = birthday || ev["allDay"].toBool();
+    if (allDay) {
+        body["start"] = QJsonObject{{"date", sd.toString(Qt::ISODate)}};
+        body["end"] = QJsonObject{{"date", ed.addDays(1).toString(Qt::ISODate)}};
     } else {
-        const QTime st = QTime::fromString(ev["start"].toString(), "H:mm");
-        QTime et = QTime::fromString(ev["end"].toString(), "H:mm");
-        if (!st.isValid()) {
-            setError("Hora de inicio no válida (usa HH:MM)");
+        const QTime st = QTime::fromString(ev["startTime"].toString(), "H:mm");
+        const QTime et = QTime::fromString(ev["endTime"].toString(), "H:mm");
+        if (!st.isValid())
+            return fail("Hora de inicio no válida (usa HH:MM)");
+        const QDateTime s(sd, st, tz);
+        QDateTime e = et.isValid() ? QDateTime(ed, et, tz) : s.addSecs(3600);
+        if (e <= s) {
+            if (ed != sd)
+                return fail("El evento termina antes de empezar");
+            e = e.addDays(1); // mismo día pero hora de fin menor: pasa la medianoche
+        }
+        auto stamp = [](const QDateTime &d) { return d.toOffsetFromUtc(d.offsetFromUtc()).toString(Qt::ISODate); };
+        body["start"] = QJsonObject{{"dateTime", stamp(s)}, {"timeZone", tzId}};
+        body["end"] = QJsonObject{{"dateTime", stamp(e)}, {"timeZone", tzId}};
+    }
+
+    QStringList rec = ev["recurrence"].toStringList();
+    if (birthday)
+        rec = {"RRULE:FREQ=YEARLY"};
+    if (!rec.isEmpty())
+        body["recurrence"] = QJsonArray::fromStringList(rec);
+
+    QJsonArray attendees;
+    for (const QString &mail : ev["attendees"].toStringList())
+        if (mail.contains('@'))
+            attendees << QJsonObject{{"email", mail.trimmed()}};
+    if (!attendees.isEmpty())
+        body["attendees"] = attendees;
+
+    const bool meet = ev["meet"].toBool() && !birthday;
+    if (meet)
+        body["conferenceData"] = QJsonObject{{"createRequest", QJsonObject{
+            {"requestId", randomString(16)}, {"conferenceSolutionKey", QJsonObject{{"type", "hangoutsMeet"}}}}}};
+
+    if (!ev["location"].toString().trimmed().isEmpty())
+        body["location"] = ev["location"].toString().trimmed();
+    if (!ev["description"].toString().trimmed().isEmpty())
+        body["description"] = ev["description"].toString().trimmed();
+    if (!ev["colorId"].toString().isEmpty())
+        body["colorId"] = ev["colorId"].toString();
+
+    if (ev.contains("reminders")) {
+        QList<int> mins;
+        for (const QVariant &v : ev["reminders"].toList())
+            if (!mins.contains(v.toInt()) && v.toInt() >= 0 && v.toInt() <= 40320)
+                mins << v.toInt();
+        std::sort(mins.begin(), mins.end());
+        QJsonArray ov;
+        for (int m : mins.mid(0, 5)) // Google admite como máximo 5
+            ov << QJsonObject{{"method", "popup"}, {"minutes", m}};
+        body["reminders"] = QJsonObject{{"useDefault", false}, {"overrides", ov}};
+    }
+
+    QJsonArray files;
+    for (const QString &url : ev["attachments"].toStringList())
+        if (url.startsWith("http"))
+            files << QJsonObject{{"fileUrl", url.trimmed()}};
+    if (!files.isEmpty())
+        body["attachments"] = files;
+
+    if (ev["free"].toBool() || birthday)
+        body["transparency"] = "transparent";
+    const QString vis = birthday ? QStringLiteral("private") : ev["visibility"].toString();
+    if (!vis.isEmpty() && vis != "default")
+        body["visibility"] = vis;
+    if (birthday) {
+        body["eventType"] = "birthday";
+        body["birthdayProperties"] = QJsonObject{{"type", "birthday"}};
+    }
+
+    QStringList params;
+    if (meet)
+        params << "conferenceDataVersion=1";
+    if (!files.isEmpty())
+        params << "supportsAttachments=true";
+    if (!attendees.isEmpty())
+        params << "sendUpdates=all"; // los invitados reciben el correo de Google
+    const QUrl url(QString(kCalApi) + "/calendars/" + enc(calId) + "/events"
+                   + (params.isEmpty() ? QString() : "?" + params.join('&')));
+
+    m_saving = true;
+    emit stateChanged();
+    api("POST", url, body, [this, url, body, birthday](int status, const QJsonObject &) {
+        if (status == 200 || !birthday || status != 400) {
+            finishSave(status == 200);
             return;
         }
-        const QDateTime s(date, st);
-        QDateTime e = et.isValid() ? QDateTime(date, et) : s.addSecs(3600);
-        if (e <= s)
-            e = e.addDays(1); // termina pasada la medianoche
-        body["start"] = QJsonObject{{"dateTime", s.toOffsetFromUtc(s.offsetFromUtc()).toString(Qt::ISODate)}, {"timeZone", tz}};
-        body["end"] = QJsonObject{{"dateTime", e.toOffsetFromUtc(e.offsetFromUtc()).toString(Qt::ISODate)}, {"timeZone", tz}};
-    }
-    const int rem = ev.contains("reminder") ? ev["reminder"].toInt() : m_defaultReminder;
-    if (rem >= 0)
-        body["reminders"] = QJsonObject{{"useDefault", false},
-                                        {"overrides", QJsonArray{QJsonObject{{"method", "popup"}, {"minutes", rem}}}}};
-
-    api("POST", QUrl(QString(kCalApi) + "/calendars/" + enc(calId) + "/events"), body,
-        [this](int status, const QJsonObject &) {
-            if (status == 200) {
-                setError({});
-                sync();
-            }
-        });
+        // Si la cuenta no admite eventType "birthday", se crea como evento anual normal
+        QJsonObject plain = body;
+        plain.remove("eventType");
+        plain.remove("birthdayProperties");
+        api("POST", url, plain, [this](int st, const QJsonObject &) { finishSave(st == 200); });
+    });
 }
 
-void GCal::addTask(const QString &title, const QString &date, const QString &notes)
+void GCal::addTask(const QVariantMap &t)
 {
-    const QDate d = QDate::fromString(date, Qt::ISODate);
-    if (title.trimmed().isEmpty() || !d.isValid()) {
+    const QString title = t["title"].toString().trimmed();
+    const QDate d = QDate::fromString(t["date"].toString(), Qt::ISODate);
+    if (title.isEmpty() || !d.isValid()) {
         setError("El recordatorio necesita título y fecha");
+        emit saveFailed(m_error);
         return;
     }
-    QJsonObject body{{"title", title.trimmed()}, {"due", d.startOfDay(QTimeZone::UTC).toString(Qt::ISODate)}};
-    if (!notes.isEmpty())
-        body["notes"] = notes;
-    api("POST", QUrl(QString(kTasksApi) + "/lists/@default/tasks"), body, [this](int status, const QJsonObject &) {
-        if (status == 200) {
-            setError({});
-            sync();
+    QString listId = t["listId"].toString();
+    if (listId.isEmpty())
+        listId = "@default";
+    QJsonObject body{{"title", title}, {"due", d.startOfDay(QTimeZone::UTC).toString(Qt::ISODate)}};
+    if (!t["notes"].toString().trimmed().isEmpty())
+        body["notes"] = t["notes"].toString().trimmed();
+    m_saving = true;
+    emit stateChanged();
+    api("POST", QUrl(QString(kTasksApi) + "/lists/" + enc(listId) + "/tasks"), body,
+        [this](int status, const QJsonObject &) { finishSave(status == 200); });
+}
+
+void GCal::freeBusy(const QStringList &emails, const QString &date)
+{
+    const QDate d = QDate::fromString(date, Qt::ISODate);
+    QJsonArray items;
+    for (const QString &m : emails)
+        items << QJsonObject{{"id", m}};
+    if (!d.isValid() || items.isEmpty()) {
+        emit freeBusyReady({});
+        return;
+    }
+    const QJsonObject body{{"timeMin", d.startOfDay().toUTC().toString(Qt::ISODate)},
+                           {"timeMax", d.addDays(1).startOfDay().toUTC().toString(Qt::ISODate)},
+                           {"items", items}};
+    api("POST", QUrl(QString(kCalApi) + "/freeBusy"), body, [this, emails](int status, const QJsonObject &json) {
+        QVariantList out;
+        const QJsonObject cals = json["calendars"].toObject();
+        for (const QString &m : emails) {
+            const QJsonObject c = cals[m].toObject();
+            QStringList busy;
+            for (const auto &b : c["busy"].toArray()) {
+                const QDateTime s = QDateTime::fromString(b.toObject()["start"].toString(), Qt::ISODate).toLocalTime();
+                const QDateTime e = QDateTime::fromString(b.toObject()["end"].toString(), Qt::ISODate).toLocalTime();
+                busy << s.toString("HH:mm") + "–" + e.toString("HH:mm");
+            }
+            const bool error = status != 200 || !c["errors"].toArray().isEmpty();
+            out << QVariantMap{{"email", m}, {"error", error},
+                               {"busy", error ? QStringLiteral("Su agenda no es visible para ti")
+                                        : busy.isEmpty() ? QStringLiteral("Libre todo el día")
+                                                         : "Ocupado " + busy.join(", ")}};
         }
+        emit freeBusyReady(out);
     });
 }
 
@@ -928,7 +1101,7 @@ void GCal::saveCache() const
         for (int m : e.reminders)
             r << m;
         events << QJsonObject{{"id", e.id}, {"cal", e.calId}, {"title", e.title}, {"loc", e.location},
-                              {"desc", e.description}, {"link", e.link}, {"color", e.color},
+                              {"desc", e.description}, {"link", e.link}, {"color", e.color}, {"meet", e.meet},
                               {"start", e.start.toString(Qt::ISODateWithMs)}, {"end", e.end.toString(Qt::ISODateWithMs)},
                               {"allDay", e.allDay}, {"edit", e.canEdit}, {"rem", r}};
     }
@@ -972,6 +1145,7 @@ void GCal::loadCache()
         e.description = j["desc"].toString();
         e.link = j["link"].toString();
         e.color = j["color"].toString();
+        e.meet = j["meet"].toString();
         e.start = QDateTime::fromString(j["start"].toString(), Qt::ISODateWithMs).toLocalTime();
         e.end = QDateTime::fromString(j["end"].toString(), Qt::ISODateWithMs).toLocalTime();
         e.allDay = j["allDay"].toBool();

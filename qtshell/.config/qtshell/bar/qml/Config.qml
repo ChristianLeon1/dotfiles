@@ -57,8 +57,8 @@ QtObject {
 
     // --- Calendario (clic derecho en el reloj) ------------------------
     // Credenciales OAuth: ~/.config/qtshell/google_client.json (ver README)
-    readonly property int calendarWidth: 780
-    readonly property int calendarHeight: 480
+    readonly property int calendarWidth: 820
+    readonly property int calendarHeight: 580
     readonly property int calendarSyncMinutes: 5    // cada cuánto se sincroniza con Google
     readonly property int calendarDefaultReminder: 10 // aviso de los eventos nuevos (min antes, -1 = el del calendario)
     readonly property int calendarTaskHour: 9       // hora del aviso de los recordatorios (Google Tasks)

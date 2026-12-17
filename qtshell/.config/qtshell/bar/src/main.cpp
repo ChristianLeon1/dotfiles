@@ -116,11 +116,12 @@ int main(int argc, char *argv[])
             else if (what == "sidebar" && arg == "toggle") bars->toggleSidebar();
             else if (what == "calendar" && arg == "toggle") gcal->toggle();
             else if (what == "calendar" && arg == "sync") gcal->sync();
+            else if (what == "calendar" && arg == "new") gcal->newItem(cmd.value(2, "event"));
             else if (what == "calendar" && arg == "link") gcal->link();
             else if (what == "calendar" && arg == "today") reply = gcal->todaySummary() + "\n";
             else
                 reply = "comandos: pomodoro toggle|reset|skip|show|log|history|status, sidebar toggle,"
-                        " calendar toggle|sync|link|today\n";
+                        " calendar toggle|sync|link|today|new [event|task|birthday]\n";
             c->write(reply.toUtf8());
             c->flush();
             c->disconnectFromServer();

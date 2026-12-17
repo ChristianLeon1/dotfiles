@@ -31,6 +31,9 @@ class GCal : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY eventsChanged)       // cambia con cada dato nuevo
     Q_PROPERTY(QVariantList calendars READ calendars NOTIFY eventsChanged) // [{id, name, color}] editables
     Q_PROPERTY(QVariantMap nextEvent READ nextEvent NOTIFY nextChanged)    // próximo evento de hoy
+    Q_PROPERTY(QVariantList taskLists READ taskLists NOTIFY eventsChanged)  // [{id, name}]
+    Q_PROPERTY(bool saving READ saving NOTIFY stateChanged)                // creando evento/tarea
+    Q_PROPERTY(QString systemTimeZone READ systemTimeZone CONSTANT)        // p. ej. America/Mexico_City
     Q_PROPERTY(QString clientPath READ clientPath CONSTANT)
     Q_PROPERTY(int syncMinutes READ syncMinutes WRITE setSyncMinutes NOTIFY configChanged)
     Q_PROPERTY(int taskHour MEMBER m_taskHour NOTIFY configChanged)          // hora del aviso de tareas
@@ -51,11 +54,15 @@ public:
     int revision() const { return m_revision; }
     QVariantList calendars() const;
     QVariantMap nextEvent() const { return m_next; }
+    QVariantList taskLists() const;
+    bool saving() const { return m_saving; }
+    static QString systemTimeZone();
     static QString clientPath();
     int syncMinutes() const { return m_syncMinutes; }
     void setSyncMinutes(int m);
 
     Q_INVOKABLE void toggle() { setVisible(!m_visible); }
+    Q_INVOKABLE void newItem(const QString &kind) { setVisible(true); emit newRequested(kind); } // event|task|birthday
     Q_INVOKABLE void link();
     Q_INVOKABLE void cancelLink();
     Q_INVOKABLE void unlink();
@@ -63,10 +70,17 @@ public:
     Q_INVOKABLE void setViewMonth(int year, int month);            // month 1-12
     Q_INVOKABLE QVariantList monthGrid(int year, int month) const;  // 42 celdas (lunes primero)
     Q_INVOKABLE QVariantList dayItems(int year, int month, int day) const;
-    // ev: {calendarId, title, date "yyyy-MM-dd", allDay, start "HH:mm", end "HH:mm",
-    //      location, description, reminder (min, -1 = predeterminado del calendario)}
+    // ev: {type "event"|"birthday", calendarId, title, allDay,
+    //      startDate/endDate "yyyy-MM-dd", startTime/endTime "HH:mm", timeZone (IANA),
+    //      recurrence [RRULE...], attendees [email], meet (bool), location, description,
+    //      colorId "1".."11" ("" = del calendario), reminders [min] (sin clave = predeterminados),
+    //      attachments [url de Drive], free (bool: mostrar como disponible), visibility}
+    // Al terminar emite saved() o saveFailed(msg).
     Q_INVOKABLE void addEvent(const QVariantMap &ev);
-    Q_INVOKABLE void addTask(const QString &title, const QString &date, const QString &notes);
+    // t: {title, date "yyyy-MM-dd", notes, listId ("" = lista predeterminada)}
+    Q_INVOKABLE void addTask(const QVariantMap &t);
+    // Disponibilidad de otras personas ese día ("Ver agendas") -> freeBusyReady
+    Q_INVOKABLE void freeBusy(const QStringList &emails, const QString &date);
     Q_INVOKABLE void deleteEvent(const QString &calendarId, const QString &eventId);
     Q_INVOKABLE void completeTask(const QString &listId, const QString &taskId);
     Q_INVOKABLE void openUrl(const QString &url) const;
@@ -78,13 +92,17 @@ signals:
     void eventsChanged();
     void nextChanged();
     void configChanged();
+    void saved();
+    void newRequested(const QString &kind);
+    void saveFailed(const QString &message);
+    void freeBusyReady(const QVariantList &people); // [{email, busy, error}]
 
 private slots:
     void onActionInvoked(uint id, const QString &action);
 
 private:
     struct Event {
-        QString id, calId, title, location, description, link, color;
+        QString id, calId, title, location, description, link, color, meet;
         QDateTime start, end;
         bool allDay = false;
         bool canEdit = false;
@@ -93,6 +111,9 @@ private:
     struct Task {
         QString id, listId, title, notes, link;
         QDate due;
+    };
+    struct TaskList {
+        QString id, name;
     };
     struct Calendar {
         QString id, name, color, role;
@@ -115,6 +136,7 @@ private:
     void fetchTasks(int gen);
     void finishPart(int gen);
     void sortEvents();
+    void finishSave(bool ok);
     void window(QDate *from, QDate *to) const;
     Event parseEvent(const QJsonObject &o, const Calendar &cal) const;
 
@@ -148,6 +170,8 @@ private:
     QList<Calendar> m_cals, m_newCals;
     QList<Event> m_events, m_newEvents;
     QList<Task> m_tasks, m_newTasks;
+    QList<TaskList> m_lists, m_newLists;
+    bool m_saving = false;
     QVariantMap m_next;
 
     QTimer m_syncTimer, m_checkTimer;
